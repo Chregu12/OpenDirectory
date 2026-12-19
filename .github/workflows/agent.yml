@@ -72,7 +72,7 @@ jobs:
           if [[ "$TARGET" == *-linux-musl ]]; then
             binary="agent-rust/target/$TARGET/release/od-agent-service"
             file "$binary" | grep -q 'statically linked\|static-pie linked'
-            ! readelf -d "$binary" | grep -q NEEDED
+            if readelf -d "$binary" | grep -q NEEDED; then echo "::error::$binary is dynamically linked"; exit 1; fi
           fi
       - name: Actual native autostart and data collection
         env:
