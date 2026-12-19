@@ -28,7 +28,7 @@ Dieses Dokument beantwortet, was es braucht, damit die Issues #15–#33 und #36 
 | LDAP-Bind im `authentication-service` (`ldapjs`, Abbildung von `sAMAccountName`) | Produktivpfad gegen LLDAP | #33, Client-Muster für #19 |
 | `samba-ad-dc`-Modul (eigener DC im Container, nur Full-Compose) | Modul mit LDAP-Client (`src/ldap/sambaLdap.js`) | Testfixture für #19, #20, #33 |
 | Mailer über Microsoft Graph (`oauth-provider/src/EmployeeInvitationMailer.js`) | Für Mitarbeitereinladungen; kein SMTP | #32 |
-| `app-store` (Compose, Helm) | Verwaltet Installer | #23 |
+| `app-store` | Verwaltet Installer; im Full-Compose aktiv, im Lite-Chart deaktiviert (`enabled: false`) | #23 |
 | PIM mit Aktivierung und frischer MFA | Produktivpfad | #26 (Kennwortabruf) |
 | Agent-Release-Workflow (`.github/workflows/agent.yml`) | 5 Plattformen inkl. `windows-2025`, Build-Provenance-Attestation, kein Authenticode | #22, Probe-Tests für #15/#31 |
 | Legacy-Bausteine: `update-management`, `enterprise-directory`, Legacy-`index.js` im integration-service, PowerShell-Agent | Nicht im Produktivpfad | Nur als Referenz; Bereinigung #21, #28 |

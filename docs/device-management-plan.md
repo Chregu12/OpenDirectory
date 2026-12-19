@@ -75,6 +75,79 @@ Architekturentscheid: Variante «Zielzustand im device-service». Verworfen: die
 | Linux | Geräteliste (Distribution, Version), Repo-Signierschlüssel und Hosting, Test-Laptop |
 | Allgemein | Secret-Store (z. B. OpenBao), Reviews und Merges |
 
+## Abgleich mit Microsoft Intune
+
+Microsoft beschreibt Intune als Verwaltung von Identitäten, Geräten und Apps; Entra ID liefert Conditional Access, Defender liefert Signale ([What is Microsoft Intune?](https://learn.microsoft.com/en-us/intune/fundamentals/what-is-intune)). Der Abgleich zeigt, wo OpenDirectory steht. Produktivpfad ist der Chart `opendirectory-lite`.
+
+| Intune-Bereich | OpenDirectory heute | Abgedeckt durch | Lücke ohne Issue |
+| --- | --- | --- | --- |
+| Identität und Zugriff | Verzeichnis, OUs, Gruppen, OIDC, MFA, PIM, LDAP-Bind | #19, #33 | – |
+| Enrollment | Einmalcode je vorher erfasstem Gerät; unsignierte Pakete | #22, #42, #45, #48, #49, #50, #52 | Massenaufnahme |
+| Konfiguration | Blueprints nur an Benutzer; nichts wirkt auf Geräten | #36, #40, #18, #39, #24, #17, #27, #47, #53 | – |
+| Compliance | Regeln je Plattform; «unbekannt» ist nie konform | #15, #16, #51, #32 | macOS-Telemetrie über den Agenten |
+| Conditional Access | Dienst `conditional-access` nur Prototyp, nicht ausgeliefert. Der Token-Check im oauth-provider übernimmt eine vom Client mitgeschickte `device_id` ohne Nachweis | – | Konformitätsbasierter Zugriff |
+| Apps (MDM) | Lizenzpools und SSO-Apps; `app-store` im Lite-Chart deaktiviert | #23, #46, #53 | Software-Inventar Windows und macOS |
+| App-Schutz (MAM) | Prototyp, nicht ausgeliefert | bewusst nicht | – |
+| Endpoint-Sicherheit | Verschlüsselung und Firewall nur lesend | #15, #25, #26, #46 | – |
+| Updates | `update-management` nur Prototyp | #17, #47, #53 | – |
+| Fernaktionen | Nur `inventory.refresh` | #43, #46 | – |
+| Berichte | Flotten-CSV, Compliance-Übersicht; Audit-Viewer fehlt | #16, #20, #32 | Plattformübergreifende Berichte und Verlauf |
+| Admin und RBAC | Firmenrollen nur tenantweit; PIM | #18 regelt nur Zuweisungsziele | Admin-Scopes auf Objekte (wie Scope-Tags) |
+| Integrationen | Gateway, API-Clients; GPO-Koexistenz als Gegenstück zu Co-Management | #30, #19, #31 | – |
+
+`ANALYSIS_INTUNE_AD_COMPARISON.md` (März 2026) nennt «~80 %» Abdeckung und Conditional Access sowie Remote Lock/Wipe als vollständig. Das widerspricht dem Code; die Tabelle oben ersetzt diese Aussage (#28).
+
+### Zielbild
+
+```mermaid
+flowchart LR
+  UI[web-app] --> GW[api-gateway]
+  GW --> ID[identity-service<br/>Verzeichnis, Rollen]
+  GW --> OP[oauth-provider<br/>OIDC, MFA, PIM]
+  GW --> PS[policy-service<br/>Profil-Releases #40]
+  GW --> DS[device-service<br/>Register, Zuweisung #18,<br/>Compliance, Berichte]
+  AD[(Samba-AD / GPO)] -. lesend #19 .-> ID
+  PS -- freigegebene Releases --> DS
+  DS -- signierter Zielzustand #36,<br/>Aufträge #43 --> AG[Rust-Agent<br/>Windows, Linux, macOS]
+  DS -- Adapter #44 --> NH[NanoHUB MDM/DDM] --> MAC[Mac]
+  AD -- GPO bleibt führend --> WIN[Windows-PC]
+  AG -- Inventar, Drift, Quelle je Wert #31 --> DS
+  DS -- Abweichungen #32 --> N[Mail / Webhook]
+```
+
+Ablauf: Absicht (Profil, Regel, Software) → Freigabe einmal mit frischer MFA, Begründung und Audit → je Gerät aus Zuweisungen und Ringen kompiliert → Transport über Agent, NanoHUB oder GPO-Export (#24) → Rückmeldung → Bewertung → Wirkung (Benachrichtigung, später Zugriffsentscheid).
+
+### Bewusst anders als Intune
+
+- **Selbst gehostet.** Fremde Cloud braucht es nur für Macs (APNs, Apple Business).
+- **Koexistenz statt Ablösung.** Nach dem Vorbild von Co-Management gibt es je Bereich (Updates, Baseline, Software, Laufwerke) und Gerätegruppe eine Hoheit: `gpo`, `opendirectory` oder `beobachten`, umgeschaltet zuerst im Pilotring (#40, #18).
+- **Typisierte Module, keine Skripte.** Intune kennt Skripte und Remediations, OpenDirectory nicht.
+- **Signierte Zielzustände.** Rollback entsteht als neue Version.
+- **«Unbekannt» ist nie konform.**
+
+### Bewusst nicht bauen
+
+- **App-Schutz-SDK (MAM):** wirkt nur mit Herstellerunterstützung; für BYOD reichen Web-Apps mit OIDC-Sitzungsregeln.
+- **Android Enterprise:** setzt die Google-Cloud voraus und passt nicht zu selbst gehostet; im Kleinbüro selten nötig.
+- **Eigener Windows-MDM-Server und ein Autopilot-Gegenstück:** Samba-AD-PCs laufen über GPO und den Agenten.
+- **Windows-Fernlöschen ohne MDM:** zu riskant; «Retire» heisst Gerätezugang widerrufen.
+- **Skript-Remediations, eigenes EDR, KI-Automatisierung:** Defender-Status wird nur gelesen (#15).
+
+### Lücken ohne Issue
+
+| Vorschlag | Prio | Aufwand | Abhängigkeiten | Nutzen fürs Kleinbüro |
+| --- | --- | --- | --- | --- |
+| macOS: Patch-, Sicherheits- und Software-Telemetrie über den Agenten | P2 | S–M | #41 | Hoch: Macs werden in Phase 1 sichtbar, ohne Apple-Konten |
+| Windows: Software-Inventar | P2 | S | #41, #15 | Hoch: Überblick, Grundlage für #23 |
+| Plattformübergreifende Berichte und Verlauf | P2 | M | #15, #51 und die beiden obigen | Hoch: Monatsbericht, Nachweis |
+| Konformitätsbasierter Zugriff auf OIDC/SAML-Apps mit nachgewiesener Geräteidentität | P3 | L | #41, #42, #16, #51, #33 | Erst, wenn OpenDirectory IdP für Cloud-Apps ist |
+| Admin-Scopes für Geräte, Profile und Regeln | P3 | M | #6–#8, #18, #40 | Gering; relevant bei delegierten Admins |
+| Enrollment-Profile für Massenaufnahme | P3 | M | #22, #50, #52, #18 | Gering bei 10 Geräten |
+| iOS/iPadOS über den Apple-MDM-Adapter | P3 | M | #44–#46, #48 | Nur bei Firmen-iPhones/iPads |
+| Betreuung mehrerer Mandanten durch Partner | P3 | L | Admin-Scopes, #32 | Gering; relevant für einen Betreiber mehrerer Büros |
+
+Quellen: [What is Microsoft Intune?](https://learn.microsoft.com/en-us/intune/fundamentals/what-is-intune) · [Scope tags](https://learn.microsoft.com/en-us/intune/fundamentals/role-based-access-control/scope-tags) · [Device compliance](https://learn.microsoft.com/en-us/intune/device-security/compliance/overview) · [Remote actions](https://learn.microsoft.com/en-us/intune/device-management/actions/) · [Co-management](https://learn.microsoft.com/en-us/sccm/comanage/overview)
+
 ## Einschätzung
 
 - Je Plattform rund 4–6 Monate für eine Person bei der Prüftiefe dieses Repos; insgesamt deutlich mehr als ein Personenjahr. Begrenzend sind Abnahmen auf echten Geräten und Reviews.
