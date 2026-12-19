@@ -38,7 +38,7 @@ A running process does not prove successful server authentication. Check the act
 
 ## Linux packages (.deb/.rpm)
 
-The `.deb` and `.rpm` packages install the agent to `/usr/lib/opendirectory/od-agent-service`, a link `/usr/bin/od-agent-service` and the unit `od-agent.service`. Installing a package never enrolls the device and never starts the service. The packages are not yet GPG-signed; compare the `.sha256` file and verify the attestation first.
+The `.deb` and `.rpm` packages install the agent to `/usr/lib/opendirectory/od-agent-service`, a link `/usr/bin/od-agent-service` and the unit `od-agent.service`. Installing a package never enrolls the device and never starts the service. The packages are not yet GPG-signed; compare the `.sha256` file and verify the attestation first. Current Fedora releases reject unsigned rpm packages by default; until signed packages are available, use `rpm -i --nosignature` there after these checks.
 
 ```sh
 # Debian/Ubuntu

@@ -1,4 +1,4 @@
-import os, pathlib, shutil, struct, subprocess, tempfile, unittest
+import os, pathlib, platform, shutil, struct, subprocess, tempfile, unittest
 
 import linux_packages as lp
 
@@ -47,15 +47,19 @@ class LinuxPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             binary = root / 'agent'
-            binary.write_bytes(elf())
-            deb, rpm = lp.build(binary, 'x86_64-unknown-linux-musl', root / 'out', 1700000000)
+            # rpmbuild only builds for the host architecture
+            machine, target, deb_arch = {'aarch64': (183, 'aarch64-unknown-linux-musl', 'arm64'),
+                                         'arm64': (183, 'aarch64-unknown-linux-musl', 'arm64')}.get(
+                platform.machine(), (62, 'x86_64-unknown-linux-musl', 'amd64'))
+            binary.write_bytes(elf(machine))
+            deb, rpm = lp.build(binary, target, root / 'out', 1700000000)
             listing = subprocess.run(['dpkg-deb', '--contents', str(deb)], capture_output=True, text=True, check=True).stdout
             for path in (lp.EXECUTABLE, lp.LINK, lp.UNIT):
                 self.assertIn('./' + path, listing)
             self.assertIn('root/root', listing)
             fields = subprocess.run(['dpkg-deb', '--field', str(deb), 'Package', 'Architecture'], capture_output=True, text=True, check=True).stdout
             self.assertIn('opendirectory-agent', fields)
-            self.assertIn('amd64', fields)
+            self.assertIn(deb_arch, fields)
             files = subprocess.run(['rpm', '-qlp', str(rpm)], capture_output=True, text=True, check=True).stdout.split()
             self.assertTrue({'/' + lp.EXECUTABLE, '/' + lp.LINK, '/' + lp.UNIT} <= set(files))
             requires = subprocess.run(['rpm', '-qp', '--requires', str(rpm)], capture_output=True, text=True, check=True).stdout

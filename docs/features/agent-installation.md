@@ -20,7 +20,7 @@ Neben dem Archiv gibt es je Architektur ein `.deb`- und ein `.rpm`-Paket. Es ins
 2. Wie unten beschrieben registrieren (`od-agent-service --server-url https://… enroll`).
 3. Dienst aktivieren: `systemctl enable --now od-agent.service`. `od-agent-service install` lehnt bei einer Paketinstallation ab und verweist auf diesen Schritt, damit keine zweite Kopie entsteht.
 
-Die Pakete sind noch nicht GPG-signiert und kommen nicht aus einem Repository (#52). Vor der Installation die `.sha256`-Datei vergleichen und den Herkunftsnachweis prüfen. Die CI installiert beide Pakete in frischen Containern (Debian 12/13, Ubuntu 22.04/24.04, AlmaLinux 9, Fedora, openSUSE Leap), startet den Agenten und entfernt das Paket wieder.
+Die Pakete sind noch nicht GPG-signiert und kommen nicht aus einem Repository (#52). Vor der Installation die `.sha256`-Datei vergleichen und den Herkunftsnachweis prüfen. Aktuelle Fedora-Versionen lehnen unsignierte rpm-Pakete standardmässig ab; dort ist bis dahin `rpm -i --nosignature …` nötig, nachdem Prüfsumme und Herkunftsnachweis geprüft sind. Die CI installiert beide Pakete in frischen Containern (Debian 12/13, Ubuntu 22.04/24.04, AlmaLinux 9, Fedora, openSUSE Leap), startet den Agenten und entfernt das Paket wieder.
 
 ## Prüfen, registrieren, starten
 

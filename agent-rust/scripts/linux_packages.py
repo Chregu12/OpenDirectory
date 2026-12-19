@@ -151,6 +151,12 @@ cp -a {payload}/. %{{buildroot}}/
 {RPM_SCRIPTS}"""
 
 
+def run(command: list[str], env: dict) -> None:
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f"{command[0]} failed:\n{(result.stdout + result.stderr)[-3000:]}")
+
+
 def checksum(path: pathlib.Path) -> None:
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     (path.parent / (path.name + '.sha256')).write_text(f'{digest}  {path.name}\n')
@@ -182,8 +188,7 @@ def build(binary: pathlib.Path, target: str, output: pathlib.Path, epoch: int) -
         for path in [meta, *meta.iterdir()]:
             os.utime(path, (epoch, epoch))
         deb = output / f'{NAME}_{ver}_{DEB_ARCH[architecture]}.deb'
-        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '--build', str(deb_root), str(deb)],
-                       check=True, env=env, capture_output=True)
+        run(['dpkg-deb', '--root-owner-group', '-Zxz', '--build', str(deb_root), str(deb)], env)
         built.append(deb)
 
         payload = work / 'rpm-payload'
@@ -191,9 +196,9 @@ def build(binary: pathlib.Path, target: str, output: pathlib.Path, epoch: int) -
         topdir = work / 'rpmbuild'
         spec = work / f'{NAME}.spec'
         spec.write_text(rpm_spec(ver, architecture, payload))
-        subprocess.run(['rpmbuild', '-bb', '--target', architecture, '--define', f'_topdir {topdir}',
-                        '--define', f'_rpmdir {work / "rpms"}', '--define', '_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm',
-                        str(spec)], check=True, env=env, capture_output=True)
+        run(['rpmbuild', '-bb', '--target', architecture, '--define', f'_topdir {topdir}',
+             '--define', f'_rpmdir {work / "rpms"}', '--define', '_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm',
+             str(spec)], env)
         rpm = output / f'{NAME}-{ver}-1.{architecture}.rpm'
         shutil.copyfile(work / 'rpms' / rpm.name, rpm)
         built.append(rpm)

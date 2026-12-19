@@ -25,7 +25,12 @@ CHECKS = (
 )
 SCRIPTS = {
     'deb': 'set -eu\ndpkg -i /dist/{package}\n' + CHECKS + 'dpkg -r opendirectory-agent\n! test -e /usr/lib/opendirectory/od-agent-service\n',
-    'rpm': 'set -eu\nrpm -i /dist/{package}\n' + CHECKS + 'rpm -e opendirectory-agent\n! test -e /usr/lib/opendirectory/od-agent-service\n',
+    # Unsigned until #52: some distributions (current Fedora) reject unsigned rpm by default.
+    # Only that exact refusal falls back to --nosignature, and the report records it.
+    'rpm': ('set -eu\nif ! rpm -i /dist/{package} 2>/tmp/rpm.err; then\n'
+            '  grep -q "no signature" /tmp/rpm.err || {{ cat /tmp/rpm.err; exit 1; }}\n'
+            '  echo UNSIGNED_REJECTED\n  rpm -i --nosignature /dist/{package}\nfi\n'
+            + CHECKS + 'rpm -e opendirectory-agent\n! test -e /usr/lib/opendirectory/od-agent-service\n'),
 }
 
 
@@ -46,8 +51,9 @@ def main():
             run = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '-v', f'{args.dist.resolve()}:/dist:ro',
                                   image, 'sh', '-c', script], capture_output=True, text=True, timeout=600)
             ok = run.returncode == 0
-            results.append({'image': image, 'package': kind, 'passed': ok})
-            print(f"{'PASS' if ok else 'FAIL'} {image} ({kind})")
+            note = 'unsigned package rejected by default; installed with --nosignature' if 'UNSIGNED_REJECTED' in run.stdout else None
+            results.append({'image': image, 'package': kind, 'passed': ok, 'note': note})
+            print(f"{'PASS' if ok else 'FAIL'} {image} ({kind})" + (f' – {note}' if note else ''))
             if not ok:
                 print(run.stdout[-2000:] + run.stderr[-2000:])
     args.report.write_text(json.dumps({'version': version, 'results': results}, indent=2) + '\n')
