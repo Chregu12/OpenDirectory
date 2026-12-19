@@ -4,11 +4,23 @@ Web **1.0.49** ergänzt unter `/devices` die Download- und Installationshilfe. E
 
 | Plattform | Pakete | Tatsächlicher Autostart |
 | --- | --- | --- |
-| Linux | x64, ARM64 | systemd: `od-agent.service` |
+| Linux | x64, ARM64; Archiv oder `.deb`/`.rpm` | systemd: `od-agent.service` |
 | macOS | Intel, Apple Silicon | LaunchDaemon: `com.opendirectory.agent` |
 | Windows | x64 | Aufgabenplanung: `OpenDirectoryAgent`, SYSTEM, beim Systemstart |
 
 Die fünf Pakete haben SHA-256-Dateien und GitHub-Build-Herkunftsnachweise. Apple Developer ID/Notarisierung und Windows Authenticode sind **nicht eingerichtet**. Ein GitHub-Herkunftsnachweis ersetzt keine Betriebssystemsignatur; die Downloads bleiben eine Vorschau. Die [Anleitung des unveränderten Release-Tags](https://github.com/Chregu12/OpenDirectory/blob/agent-v1.5.0/agent-rust/PACKAGE-README.md) gehört zu genau diesen Paketen.
+
+## Linux: statischer Agent und deb/rpm-Pakete
+
+Ab diesem Stand wird der Linux-Agent statisch gegen musl gebaut und nutzt rustls mit dem Zertifikatsspeicher des Systems. Er braucht weder glibc noch OpenSSL und läuft damit auch auf Debian 12, Ubuntu 22.04 und RHEL-kompatiblen Systemen ab Version 9 (#50). Eine private CA wird wie bisher über den Systemspeicher oder `OD_CA_CERT` vertraut. Windows und macOS nutzen unverändert den TLS-Stack des Betriebssystems.
+
+Neben dem Archiv gibt es je Architektur ein `.deb`- und ein `.rpm`-Paket. Es installiert `/usr/lib/opendirectory/od-agent-service`, den Link `/usr/bin/od-agent-service` und die Unit `od-agent.service`. Die Installation registriert das Gerät nicht und startet keinen Dienst; die Unit startet erst, wenn `/etc/opendirectory/agent.json` existiert.
+
+1. Paket installieren: `apt install ./opendirectory-agent_VERSION_amd64.deb` bzw. `rpm -i opendirectory-agent-VERSION-1.x86_64.rpm`.
+2. Wie unten beschrieben registrieren (`od-agent-service --server-url https://… enroll`).
+3. Dienst aktivieren: `systemctl enable --now od-agent.service`. `od-agent-service install` lehnt bei einer Paketinstallation ab und verweist auf diesen Schritt, damit keine zweite Kopie entsteht.
+
+Die Pakete sind noch nicht GPG-signiert und kommen nicht aus einem Repository (#52). Vor der Installation die `.sha256`-Datei vergleichen und den Herkunftsnachweis prüfen. Die CI installiert beide Pakete in frischen Containern (Debian 12/13, Ubuntu 22.04/24.04, AlmaLinux 9, Fedora, openSUSE Leap), startet den Agenten und entfernt das Paket wieder.
 
 ## Prüfen, registrieren, starten
 
@@ -31,7 +43,7 @@ Der Dienst verwendet exakt die gespeicherte Registrierung. Vorübergehende URL-,
 
 Im lokalen Administrator-/Root-Terminal den bekannten Dienst stoppen/deaktivieren:
 
-- Linux: `systemctl disable --now od-agent`, danach `/etc/systemd/system/od-agent.service` entfernen und `systemctl daemon-reload` ausführen.
+- Linux: `systemctl disable --now od-agent`, danach `/etc/systemd/system/od-agent.service` entfernen und `systemctl daemon-reload` ausführen. Bei einer Paketinstallation stattdessen `apt remove opendirectory-agent` bzw. `rpm -e opendirectory-agent`.
 - macOS: `launchctl bootout system/com.opendirectory.agent`, danach `/Library/LaunchDaemons/com.opendirectory.agent.plist` entfernen.
 - Windows PowerShell: `Stop-ScheduledTask -TaskName OpenDirectoryAgent`, danach `Unregister-ScheduledTask -TaskName OpenDirectoryAgent` bestätigen.
 

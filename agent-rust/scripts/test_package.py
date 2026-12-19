@@ -10,7 +10,7 @@ class PackageTests(unittest.TestCase):
    with self.assertRaises(ValueError):package(binary,'aarch64-apple-darwin',root/'out','a'*40,1700000000)
  def test_archive_repeats_exact_bytes_and_contains_no_configuration(self):
   with tempfile.TemporaryDirectory() as directory:
-   root=pathlib.Path(directory);binary=root/'binary';binary.write_bytes(self.elf());path=package(binary,'x86_64-unknown-linux-gnu',root/'one','a'*40,1700000000);other=package(binary,'x86_64-unknown-linux-gnu',root/'two','a'*40,1700000000);self.assertEqual(path.read_bytes(),other.read_bytes())
+   root=pathlib.Path(directory);binary=root/'binary';binary.write_bytes(self.elf());path=package(binary,'x86_64-unknown-linux-musl',root/'one','a'*40,1700000000);other=package(binary,'x86_64-unknown-linux-musl',root/'two','a'*40,1700000000);self.assertEqual(path.read_bytes(),other.read_bytes())
    with tarfile.open(path) as archive:
     self.assertEqual(set(archive.getnames()),{'od-agent-service','manifest.json','README.md'});self.assertEqual(archive.getmember('od-agent-service').mode,0o755);self.assertEqual(json.load(archive.extractfile('manifest.json'))['architecture'],'x86_64')
  def test_windows_header_and_package_match(self):
