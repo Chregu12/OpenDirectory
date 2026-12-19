@@ -60,8 +60,8 @@ Architekturentscheid: Variante «Zielzustand im device-service». Verworfen: die
 | Phase | Inhalt |
 | --- | --- |
 | 0 – Entscheide und Anträge | ADR zu #36, #39, Entscheid zu #6–#8; Code-Signing und Apple-Konten beantragen (Vorlaufzeit) |
-| 1 – Beobachten | #15, #31, #41, #50, #51 |
-| 2 – Kern | #36, #40, #18, #43 |
+| 1 – Beobachten | #15, #31, #41, #50, #51, #55, #56 |
+| 2 – Kern | #36, #40, #18, #43, #57 |
 | 3 – Durchsetzen | Windows-Lücken (#23, #25, #26), #53, #44–#47, #42, #52, #49 |
 | 4 – Ausbau | #48, #54, Ringe, #24, #29 |
 
@@ -84,14 +84,14 @@ Microsoft beschreibt Intune als Verwaltung von Identitäten, Geräten und Apps; 
 | Identität und Zugriff | Verzeichnis, OUs, Gruppen, OIDC, MFA, PIM, LDAP-Bind | #19, #33 | – |
 | Enrollment | Einmalcode je vorher erfasstem Gerät; unsignierte Pakete | #22, #42, #45, #48, #49, #50, #52 | Massenaufnahme |
 | Konfiguration | Blueprints nur an Benutzer; nichts wirkt auf Geräten | #36, #40, #18, #39, #24, #17, #27, #47, #53 | – |
-| Compliance | Regeln je Plattform; «unbekannt» ist nie konform | #15, #16, #51, #32 | macOS-Telemetrie über den Agenten |
+| Compliance | Regeln je Plattform; «unbekannt» ist nie konform | #15, #16, #51, #32, #55 | – |
 | Conditional Access | Dienst `conditional-access` nur Prototyp, nicht ausgeliefert. Der Token-Check im oauth-provider übernimmt eine vom Client mitgeschickte `device_id` ohne Nachweis | – | Konformitätsbasierter Zugriff |
-| Apps (MDM) | Lizenzpools und SSO-Apps; `app-store` im Lite-Chart deaktiviert | #23, #46, #53 | Software-Inventar Windows und macOS |
+| Apps (MDM) | Lizenzpools und SSO-Apps; `app-store` im Lite-Chart deaktiviert | #23, #46, #53, #56, #55 | – |
 | App-Schutz (MAM) | Prototyp, nicht ausgeliefert | bewusst nicht | – |
 | Endpoint-Sicherheit | Verschlüsselung und Firewall nur lesend | #15, #25, #26, #46 | – |
 | Updates | `update-management` nur Prototyp | #17, #47, #53 | – |
 | Fernaktionen | Nur `inventory.refresh` | #43, #46 | – |
-| Berichte | Flotten-CSV, Compliance-Übersicht; Audit-Viewer fehlt | #16, #20, #32 | Plattformübergreifende Berichte und Verlauf |
+| Berichte | Flotten-CSV, Compliance-Übersicht; Audit-Viewer fehlt | #16, #20, #32, #57 | – |
 | Admin und RBAC | Firmenrollen nur tenantweit; PIM | #18 regelt nur Zuweisungsziele | Admin-Scopes auf Objekte (wie Scope-Tags) |
 | Integrationen | Gateway, API-Clients; GPO-Koexistenz als Gegenstück zu Co-Management | #30, #19, #31 | – |
 
@@ -133,13 +133,15 @@ Ablauf: Absicht (Profil, Regel, Software) → Freigabe einmal mit frischer MFA, 
 - **Windows-Fernlöschen ohne MDM:** zu riskant; «Retire» heisst Gerätezugang widerrufen.
 - **Skript-Remediations, eigenes EDR, KI-Automatisierung:** Defender-Status wird nur gelesen (#15).
 
-### Lücken ohne Issue
+### Lücken aus dem Abgleich
+
+Die drei P2-Lücken sind als #55–#57 angelegt; die P3-Vorschläge haben noch kein Issue.
 
 | Vorschlag | Prio | Aufwand | Abhängigkeiten | Nutzen fürs Kleinbüro |
 | --- | --- | --- | --- | --- |
-| macOS: Patch-, Sicherheits- und Software-Telemetrie über den Agenten | P2 | S–M | #41 | Hoch: Macs werden in Phase 1 sichtbar, ohne Apple-Konten |
-| Windows: Software-Inventar | P2 | S | #41, #15 | Hoch: Überblick, Grundlage für #23 |
-| Plattformübergreifende Berichte und Verlauf | P2 | M | #15, #51 und die beiden obigen | Hoch: Monatsbericht, Nachweis |
+| #55 macOS: Patch-, Sicherheits- und Software-Telemetrie über den Agenten | P2 | S–M | #41 | Hoch: Macs werden in Phase 1 sichtbar, ohne Apple-Konten |
+| #56 Windows: Software-Inventar | P2 | S | #41, #15 | Hoch: Überblick, Grundlage für #23 |
+| #57 Plattformübergreifende Berichte und Verlauf | P2 | M | #15, #51, #55, #56 | Hoch: Monatsbericht, Nachweis |
 | Konformitätsbasierter Zugriff auf OIDC/SAML-Apps mit nachgewiesener Geräteidentität | P3 | L | #41, #42, #16, #51, #33 | Erst, wenn OpenDirectory IdP für Cloud-Apps ist |
 | Admin-Scopes für Geräte, Profile und Regeln | P3 | M | #6–#8, #18, #40 | Gering; relevant bei delegierten Admins |
 | Enrollment-Profile für Massenaufnahme | P3 | M | #22, #50, #52, #18 | Gering bei 10 Geräten |
