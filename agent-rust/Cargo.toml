@@ -10,8 +10,7 @@ name = "od-agent-service"
 path = "src/main.rs"
 
 [dependencies]
-reqwest = { version = "0.12", features = ["json", "blocking"] }
-serde = { version = "1.0", features = ["derive"] }
+serde ={ version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.0", features = ["full"] }
 clap = { version = "4.4", features = ["derive", "env"] }
@@ -22,6 +21,15 @@ uuid = { version = "1.6", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 hostname = "0.3"
 sysinfo = { version = "=0.40.3", default-features = false, features = ["system", "disk"] }
+
+# Linux: rustls with the system trust store, so the statically linked (musl)
+# agent needs neither glibc nor OpenSSL at runtime.
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "charset", "http2", "rustls-tls-native-roots"] }
+
+# Windows and macOS keep the platform TLS stack (SChannel, Security.framework).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+reqwest = { version = "0.12", features = ["json", "blocking"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.52"
