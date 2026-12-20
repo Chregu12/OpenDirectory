@@ -1,14 +1,21 @@
 'use strict';
+// ---------------------------------------------------------------------------
+// LEGACY SERVER. Not part of the integration-service image: the Dockerfile
+// builds and runs src/index.ts (with OIDC authentication). This file has no
+// HTTP authentication and must never be reachable from untrusted networks.
+// Remaining clean-up (stored admin password, retirement): see issue #21.
+// ---------------------------------------------------------------------------
 const express    = require('express');
 const cors       = require('cors');
 const axios      = require('axios');
 const net        = require('net');
 const fs         = require('fs');
 const path       = require('path');
-const { exec }   = require('child_process');
+const { execFile } = require('child_process');
 const util       = require('util');
-const execAsync  = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 const { Pool }   = require('pg');
+const sambaSsh   = require('./legacy-samba-ssh');
 
 // Policy Compiler (split modules) + Templates (loaded dynamically if available)
 let policyCompiler = null;
@@ -1665,56 +1672,69 @@ app.get('/api/policies/:id/artifact/:platform/:filename', async (req, res) => {
 
 // ── Samba GPO Auto-Deployment via SSH ─────────────────────────────────────────
 // SSH-Key: /etc/ssh/samba_key (aus K8s Secret samba-ssh-key gemountet)
-// Env: SAMBA_SSH_USER (default: root), SAMBA_SSH_KEY_PATH
+// Env: SAMBA_SSH_USER (default: root), SAMBA_SSH_KEY_PATH,
+//      SAMBA_SSH_KNOWN_HOSTS (optional: gepinnte known_hosts-Datei → StrictHostKeyChecking=yes;
+//      ohne diese Variable gilt accept-new, d. h. ein geänderter Host-Key wird abgelehnt)
+// Kein lokaler Shell-Aufruf: ssh/scp laufen über execFile, alle Werte im Remote-Befehl
+// sind gequotet (siehe legacy-samba-ssh.js).
 
 const SAMBA_SSH_USER = process.env.SAMBA_SSH_USER || 'root';
 const SAMBA_SSH_KEY  = process.env.SAMBA_SSH_KEY_PATH || '/etc/ssh/samba_key';
+const SAMBA_SSH_KNOWN_HOSTS = process.env.SAMBA_SSH_KNOWN_HOSTS || '';
 
 async function deploySambaGPO({ policyId, policyName, dcIp, domain, adminUser, adminPass, compiled, existingGpoGuid }) {
-  const sshOpts = `-i "${SAMBA_SSH_KEY}" -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes`;
-  const target  = `${SAMBA_SSH_USER}@${dcIp}`;
+  const configErrors = sambaSsh.validateAdConfig({ dc_ip: dcIp, domain, admin_user: adminUser });
+  if (!dcIp || !domain || configErrors.length) {
+    throw new Error(`AD-Konfiguration ungültig: ${configErrors.join('; ') || 'dc_ip und domain erforderlich'}`);
+  }
+
+  const runner = sambaSsh.createSshRunner({
+    execFile: execFileAsync,
+    keyPath: SAMBA_SSH_KEY,
+    user: SAMBA_SSH_USER,
+    knownHostsFile: SAMBA_SSH_KNOWN_HOSTS,
+  });
+  const { remote } = sambaSsh;
 
   // Run a command on the DC via SSH
-  const ssh = (cmd) => execAsync(`ssh ${sshOpts} ${target} ${JSON.stringify(cmd)}`);
+  const ssh = (cmd) => runner.ssh(dcIp, cmd);
 
   // Write a local temp file and SCP it to a remote path
   const scpContent = async (content, remotePath) => {
     const tmp = `/tmp/od-gpo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    fs.writeFileSync(tmp, content, 'utf8');
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
     try {
-      await execAsync(`scp ${sshOpts} "${tmp}" "${target}:${remotePath}"`);
+      await runner.scp(tmp, dcIp, remotePath);
     } finally {
       try { fs.unlinkSync(tmp); } catch {}
     }
   };
 
-  const creds = `-U '${adminUser}%${adminPass.replace(/'/g, "'\\''")}'`;
-
   // Bug 7: Delete previous GPO if re-deploying, to avoid stale GPOs accumulating on the DC
   if (existingGpoGuid) {
-    await ssh(`samba-tool gpo del '${existingGpoGuid.replace(/'/g, "'\\''")}'  ${creds} 2>/dev/null || true`);
+    if (sambaSsh.isGpoGuid(existingGpoGuid)) {
+      await ssh(remote.gpoDelete(existingGpoGuid, adminUser, adminPass));
+    } else {
+      console.warn('SYSVOL deploy: gespeicherte GPO-GUID ungültig, alte GPO wird nicht gelöscht');
+    }
   }
 
   // 1. Create GPO — samba-tool returns the GUID
-  // Bug 1 fix: use "'\''" pattern (end-quote, literal-quote, re-open) for bash single-quote escaping.
-  // The old "\'" pattern does NOT escape in bash single-quoted strings — \ is always literal there.
-  const safeName = policyName.replace(/'/g, "'\\''");
-  const { stdout: gpoOut } = await ssh(`samba-tool gpo create '${safeName}' ${creds}`);
+  const { stdout: gpoOut } = await ssh(remote.gpoCreate(policyName, adminUser, adminPass));
   const gpoGuid = gpoOut.match(/\{[0-9A-Fa-f-]{36}\}/)?.[0];
-  if (!gpoGuid) throw new Error(`samba-tool gpo create returned no GUID:\n${gpoOut}`);
+  if (!gpoGuid || !sambaSsh.isGpoGuid(gpoGuid)) throw new Error(`samba-tool gpo create returned no GUID:\n${gpoOut}`);
 
   // 2. Create SYSVOL directory structure
   const sysvol = `/var/lib/samba/sysvol/${domain}/Policies/${gpoGuid}`;
-  await ssh([
-    `mkdir -p`,
-    `"${sysvol}/Machine/Microsoft/Windows NT/SecEdit"`,
-    `"${sysvol}/Machine/Scripts/Startup"`,
-    `"${sysvol}/Machine/Scripts/Shutdown"`,
-    `"${sysvol}/Machine/Preferences/Registry"`,
-    `"${sysvol}/User/Preferences/Registry"`,
-    `"${sysvol}/User/Preferences/Drives"`,
-    `"${sysvol}/User/Preferences/Printers"`,
-  ].join(' '));
+  await ssh(remote.mkdirs([
+    `${sysvol}/Machine/Microsoft/Windows NT/SecEdit`,
+    `${sysvol}/Machine/Scripts/Startup`,
+    `${sysvol}/Machine/Scripts/Shutdown`,
+    `${sysvol}/Machine/Preferences/Registry`,
+    `${sysvol}/User/Preferences/Registry`,
+    `${sysvol}/User/Preferences/Drives`,
+    `${sysvol}/User/Preferences/Printers`,
+  ]));
 
   // 3. Write GPT.INI (required for clients to read the GPO)
   const gptIni = `[General]\r\nVersion=65537\r\nDisplayName=Version 1\r\n`;
@@ -1727,9 +1747,12 @@ async function deploySambaGPO({ policyId, policyName, dcIp, domain, adminUser, a
   for (const artifact of winArtifacts) {
     if (!artifact.sysvol_path) continue;
     if (artifact.type === 'gpt_ini') continue; // written directly in step 3
+    if (!sambaSsh.isSafeSysvolPath(artifact.sysvol_path)) {
+      throw new Error(`Ungültiger SYSVOL-Pfad im Artefakt: ${JSON.stringify(artifact.sysvol_path)}`);
+    }
     const remotePath = `${sysvol}/${artifact.sysvol_path}`;
     const remoteDir  = remotePath.substring(0, remotePath.lastIndexOf('/'));
-    await ssh(`mkdir -p "${remoteDir}"`);
+    await ssh(remote.mkdirs([remoteDir]));
     await scpContent(artifact.content, remotePath);
     deployed++;
   }
@@ -1739,7 +1762,7 @@ async function deploySambaGPO({ policyId, policyName, dcIp, domain, adminUser, a
 
   // 6. Link GPO to domain root OU
   const domainDN = domain.split('.').map(p => `DC=${p}`).join(',');
-  await ssh(`samba-tool gpo link '${domainDN}' ${gpoGuid} ${creds} 2>/dev/null || true`);
+  await ssh(remote.gpoLink(domainDN, gpoGuid, adminUser, adminPass));
 
   // 6.5 Register CSE GUIDs on the GPO object in AD (required for clients to apply settings)
   // Without these attributes, Windows ignores the GPO contents entirely.
@@ -1767,7 +1790,7 @@ async function deploySambaGPO({ policyId, policyName, dcIp, domain, adminUser, a
   const applyLdif = async (ldif) => {
     const remoteTmp = `/tmp/od-ldif-${gpoGuid.replace(/[{}]/g,'')}-${Date.now()}.ldif`;
     await scpContent(ldif, remoteTmp);
-    await ssh(`ldbmodify -H ${samLdb} ${remoteTmp} 2>/dev/null; rm -f ${remoteTmp}`);
+    await ssh(remote.ldbModify(samLdb, remoteTmp));
   };
 
   if (machineCses) {
@@ -2425,6 +2448,8 @@ app.get('/api/ad/config', async (req, res) => {
 app.put('/api/ad/config', async (req, res) => {
   try {
     const { dc_ip, dc_hostname, domain, realm, admin_user, admin_pass, nas_ip, nas_share, drive_letter, portal_ip } = req.body;
+    const configErrors = sambaSsh.validateAdConfig({ dc_ip, domain, admin_user });
+    if (configErrors.length) return res.status(400).json({ error: 'Ungültige AD-Konfiguration', details: configErrors });
     const r = realm || (domain ? domain.toUpperCase() : '');
     await db.query(`
       INSERT INTO ad_config (id, dc_ip, dc_hostname, domain, realm, admin_user, admin_pass, nas_ip, nas_share, drive_letter, portal_ip, updated_at)
@@ -2708,6 +2733,9 @@ app.get('/api/system/info', (req, res) => {
 app.get('/', (req, res) => res.json({ name: 'OpenDirectory Integration Service', version: '3.1.0' }));
 
 // ── Start ─────────────────────────────────────────────────────────────────────
+
+console.warn('[SECURITY] Legacy-Server (index.js) ohne HTTP-Authentifizierung gestartet. '
+  + 'Nicht aus nicht vertrauenswürdigen Netzen erreichbar machen; unterstützt ist src/index.ts. Siehe Issue #21.');
 
 initDB()
   .then(() => app.listen(port, () => console.log(`Integration Service v3.0 running on port ${port} with PostgreSQL`)))
