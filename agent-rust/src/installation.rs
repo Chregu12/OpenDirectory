@@ -72,12 +72,25 @@ fn plan(config: PathBuf) -> Result<Plan, Error> {
         service,
     })
 }
+/// Executable path of the Linux deb/rpm package (scripts/package.py). The package ships its
+/// own systemd unit, so `install` must not copy a second binary next to it.
+const PACKAGED_EXECUTABLE: &str = "/usr/lib/opendirectory/od-agent-service";
+const PACKAGED_HINT: &str = "This agent was installed from the deb/rpm package, which provides od-agent.service. After enroll, run: systemctl enable --now od-agent.service";
+fn packaged_install(executable: &Path) -> bool {
+    cfg!(target_os = "linux") && executable == Path::new(PACKAGED_EXECUTABLE)
+}
 pub fn preview(config: PathBuf) -> Result<(), Error> {
+    if packaged_install(&std::env::current_exe()?) {
+        return Err(PACKAGED_HINT.into());
+    }
     println!("{}", serde_json::to_string_pretty(&plan(config)?)?);
     Ok(())
 }
 
 pub fn install(cfg: &AgentConfig, dry_run: bool, replace_existing: bool) -> Result<(), Error> {
+    if packaged_install(&std::env::current_exe()?) {
+        return Err(PACKAGED_HINT.into());
+    }
     let plan = plan(cfg.path())?;
     if dry_run {
         println!("{}", serde_json::to_string_pretty(&plan)?);
@@ -378,6 +391,20 @@ mod tests {
         assert!(text.contains("A&amp;B"));
         assert!(text.contains("A&lt;B"));
         assert!(text.contains("--config-path"));
+    }
+    #[test]
+    fn only_the_linux_package_path_counts_as_packaged() {
+        assert_eq!(
+            packaged_install(Path::new("/usr/lib/opendirectory/od-agent-service")),
+            cfg!(target_os = "linux")
+        );
+        assert!(!packaged_install(Path::new(
+            "/usr/local/lib/opendirectory/od-agent-service"
+        )));
+        assert!(!packaged_install(Path::new(
+            "/usr/lib/opendirectory/od-agent-service.old"
+        )));
+        assert!(!packaged_install(Path::new("/tmp/od-agent-service")));
     }
     #[test]
     fn relative_and_control_paths_are_rejected() {
