@@ -544,7 +544,7 @@ services:
       # service code default (services/core/api-gateway/src/index.js) and the
       # init-databases.sh provisioning list.
       - DB_NAME=api_gateway
-      - DB_USER=${POSTGRES_USER:-postgres}
+      - DB_USER=${POSTGRES_USER:-opendirectory}
       - DB_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       - INTEGRATION_HUB_HOST=integration-hub
       - INTEGRATION_HUB_GRAPHQL_PORT=3001
