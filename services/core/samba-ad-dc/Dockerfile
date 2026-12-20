@@ -18,9 +18,9 @@ RUN apt-get update && apt-get install -y \
     libreadline-dev libpopt-dev libjansson-dev \
     libarchive-dev libgpgme-dev \
     libcups2-dev libpam0g-dev \
-    libaio-dev zlib1g-dev \
+    libaio-dev zlib1g-dev libtirpc-dev liblmdb-dev libtasn1-bin \
     # Parser tools
-    bison flex perl \
+    bison flex perl libparse-yapp-perl xsltproc \
     # Downloader
     wget \
     && rm -rf /var/lib/apt/lists/*
@@ -40,8 +40,8 @@ RUN wget -q "https://download.samba.org/pub/samba/stable/samba-${SAMBA_VERSION}.
         --with-logfilebase=/var/log/samba \
         --with-lockdir=/var/run/samba \
         --with-piddir=/var/run/samba \
-        --enable-gnutls \
         --without-cluster-support \
+        --with-shared-modules='!vfs_snapper' \
         --bundled-libraries=ALL \
     && make -j"$(nproc)" \
     && make install \
@@ -56,10 +56,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Runtime libraries (Samba + Kerberos + utilities)
 RUN apt-get update && apt-get install -y \
     python3 python3-dnspython python3-cryptography \
-    libgnutls30 libldap-2.5-0 libsasl2-2 \
-    libacl1 libattr1 libreadline8 libpopt0 \
-    libjansson4 libarchive13 libgpgme11 \
-    libcups2 libpam0g \
+    libgnutls30t64 libldap2 libsasl2-2 \
+    libacl1 libattr1 libreadline8t64 libpopt0 \
+    liblmdb0 libtirpc3t64 libjansson4 libarchive13t64 libgpgme11t64 \
+    libcups2t64 libpam0g \
     krb5-user krb5-config \
     dnsutils net-tools openssl \
     supervisor curl \

@@ -171,7 +171,7 @@ before(async () => {
       const result=await fetch(actualAuth.url+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(credentials),redirect:'error'});
       response.statusCode=result.status;return response.end(Buffer.from(await result.arrayBuffer()));
     }
-    if ((!actors.has(credentials.username) && !['company-registration-owner', 'company-blueprint-owner', 'company-assignment-owner', 'company-automation-owner','company-license-automation-owner','company-group-rules-owner','company-app-owner','company-app-foreign','company-invitation-owner','company-pim-groups-owner'].includes(credentials.username)) || credentials.password !== 'disposable-password') {
+    if ((!actors.has(credentials.username) && !['company-registration-owner', 'company-blueprint-owner', 'company-assignment-owner', 'company-automation-owner','company-license-automation-owner','company-group-rules-owner','company-app-owner','company-app-foreign','company-invitation-owner','company-pim-groups-owner','company-microsoft-owner','company-microsoft-configured-owner'].includes(credentials.username)) || credentials.password !== 'disposable-password') {
       response.statusCode = 401; return response.end('{"success":false}');
     }
     const actor = actors.get(credentials.username);
@@ -221,9 +221,10 @@ before(async () => {
   identityServer = require('../../../identity-service/src').listen(Number(new URL(identityBase).port), '127.0.0.1'); await serverBase(identityServer);
   inventoryFixture=await require('../../../../../scripts/lib/device-inventory-fixture.cjs').deviceInventoryFixture(process.env.OAUTH_TEST_DATABASE_URL,identityBase);
   const policyUrl=new URL(process.env.OAUTH_TEST_DATABASE_URL); policyUrl.searchParams.set('options',`-c search_path=${policySchema},public`);
-  Object.assign(process.env,{ DATABASE_URL:policyUrl.toString(),IDENTITY_SERVICE_URL:identityBase,LICENSE_DEMO_MODE:'false',OAUTH_PROVIDER_URL:issuerBase });
+  Object.assign(process.env,{ DATABASE_URL:policyUrl.toString(),IDENTITY_SERVICE_URL:identityBase,LICENSE_DEMO_MODE:'false',OAUTH_PROVIDER_URL:issuerBase,
+    LICENSE_COMPANY_PROVIDER_TENANT_ID:'',LICENSE_COMPANY_PROVIDER_CONFIG_FILE:'',LICENSE_COMPANY_PROVIDER_WRITE_CONFIG_FILE:'' });
   policyDb=require('../../../policy-service/src/db/postgres');
-  for (const migration of fs.readdirSync(path.join(__dirname,'../../../policy-service/src/db/migrations')).filter(name=>/^(00[134-9]|01[0-9]|02[0-9]|030)_.*\.sql$/.test(name)).sort()) await policyDb.query(fs.readFileSync(path.join(__dirname,'../../../policy-service/src/db/migrations',migration),'utf8'));
+  for (const migration of fs.readdirSync(path.join(__dirname,'../../../policy-service/src/db/migrations')).filter(name=>/^(00[134-9]|01[0-9]|02[0-9]|03[0-2])_.*\.sql$/.test(name)).sort()) await policyDb.query(fs.readFileSync(path.join(__dirname,'../../../policy-service/src/db/migrations',migration),'utf8'));
   policyServer=require('../../../policy-service/src').listen(Number(new URL(policyBase).port),'127.0.0.1'); await serverBase(policyServer);
   process.env.OAUTH_POLICY_SOURCE_URL=policyBase;
   process.env.DATABASE_URL=identityDatabaseUrl.toString();
@@ -289,6 +290,12 @@ before(async () => {
 }, { timeout: 180000 });
 
 after(async () => {
+  // A failed test can leave a SQL request open; cleanup must still fail finitely.
+  const cleanupDeadline = setTimeout(() => {
+    console.error('Browser fixture cleanup exceeded 60 seconds; terminating the failed test worker');
+    process.exit(1);
+  }, 60000);
+  cleanupDeadline.unref();
   process.stdout.write('Stopping browser clients before fixture services\n');
   if (browser) await browser.close(); await stop(nextProcess); await stop(quickProcess); await stop(issuerProcess);
   if(actualAuth)await actualAuth.stop();
@@ -297,10 +304,12 @@ after(async () => {
   for (const server of [quickReceiver, credentialServer?.authorityProxy, credentialServer, identityServer,policyServer]) {
     if (server?.listening) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
   }
+  process.stdout.write('Closing browser fixture databases\n');
   if (issuerDb) await issuerDb.end();
   if (identityDb) await identityDb.pool.end();
   if (policyDb) await policyDb.shutdown();
   if(authDb)await authDb.end();
+  process.stdout.write('Dropping browser fixture schemas\n');
   await administration.query(`DROP SCHEMA IF EXISTS ${authSchema} CASCADE`);
   await administration.query(`DROP SCHEMA IF EXISTS ${policySchema} CASCADE`);
   await administration.query(`DROP SCHEMA IF EXISTS ${identitySchema} CASCADE`);
@@ -308,6 +317,7 @@ after(async () => {
   if (directory) fs.rmSync(directory, { recursive: true, force: true });
   if (buildDirectory) fs.rmSync(buildDirectory, { recursive: true, force: true });
   if (testTsconfig) fs.rmSync(testTsconfig, { force: true });
+  clearTimeout(cleanupDeadline);
 });
 
 async function context({ realQuick = false, onboarded = true } = {}) {
@@ -349,9 +359,15 @@ async function openLicenseSettings(page, panel) {
 }
 
 async function openPimRoles(page) {
-  await page.goto(origin + '/pim');
-  await page.getByRole('button', { name: 'Weitere Rollen und Richtlinien', exact: true }).click();
-  return page.locator('#pim-advanced');
+  // Wait for the PIM view's data, then use the keyboard so loading panels above
+  // the disclosure cannot move a pointer click onto a different element.
+  const initialized = page.waitForResponse(response => new URL(response.url()).pathname === '/api/identity/pim/groups' && response.request().method() === 'GET');
+  await page.goto(origin + '/pim'); await initialized;
+  const disclosure = page.getByRole('button', { name: 'Weitere Rollen und Richtlinien', exact: true });
+  await disclosure.press('Enter');
+  const panel = page.locator('#pim-advanced');
+  await panel.waitFor().catch(async error => { throw new Error(error.message + '\nPIM page: ' + (await page.locator('body').innerText()).slice(0,3000)); });
+  return panel;
 }
 
 async function login(page, username = 'reader') {
@@ -359,11 +375,11 @@ async function login(page, username = 'reader') {
   await finishLogin(page, username);
 }
 
-async function finishLogin(page, username) {
+async function finishLogin(page, username, returnPath = '/dashboard') {
   await page.waitForURL(url => url.origin === issuerBase && url.pathname === '/oauth/authorize');
   await page.locator('input[name=username]').fill(username); await page.locator('input[name=password]').fill('disposable-password');
   const otpCode = await nextOtp(username); if (otpCode) await page.locator('input[name=otpCode]').fill(otpCode);
-  await page.getByRole('button', { name: 'Anmelden', exact: true }).click(); await page.waitForURL(origin + '/dashboard');
+  await page.getByRole('button', { name: 'Anmelden', exact: true }).click(); await page.waitForURL(origin + returnPath);
   await page.getByRole('button', { name: 'Benutzermenü' }).waitFor({ timeout: 60000 });
 }
 
@@ -384,22 +400,31 @@ test('real employee invitation activates the actual password credential and comp
  try{
   await reviewFirstFactor(ownerPage,ownerUsername);await login(ownerPage,ownerUsername);const owner=await mediated(ownerPage);assert.equal(owner.status,200);
   assert.deepEqual(JSON.parse(Buffer.from(owner.body.access_token.split('.')[1],'base64url')).roles,[]);
-  const created=await ownerPage.request.post(origin+'/api/users',{headers:{Authorization:'Bearer '+owner.body.access_token},data:{username,email:'invited-browser-employee@example.invalid',displayName:'Invited Browser Employee'}});
-  assert.equal(created.status(),201,await created.text());const employee=await created.json();assert.equal(employee.enabled,false);
+  const groupCreation=await ownerPage.request.post(origin+'/api/groups',{headers:{Authorization:'Bearer '+owner.body.access_token},data:{name:'Employee Entry Group'}});assert.equal(groupCreation.status(),201,await groupCreation.text());const entryGroup=await groupCreation.json();
   await ownerPage.goto(origin+'/employee-invitations');await ownerPage.getByRole('heading',{name:'Mitarbeitereinladungen',exact:true}).waitFor();
-  await ownerPage.getByLabel('Suchen',{exact:true}).fill(username);await ownerPage.getByRole('button',{name:'Auswählen',exact:true}).click();
-  await ownerPage.getByLabel('Anmeldename',{exact:true}).fill(username);await ownerPage.getByLabel('Grund',{exact:true}).fill('Actual browser employee entry with the original password and first MFA');
-  await ownerPage.getByLabel('Ich bestätige die Einladung und die ausgewählten Gruppenmitgliedschaften für den Eintrag.',{exact:true}).check();
+  await ownerPage.getByRole('button',{name:'Mitarbeiter aufnehmen',exact:true}).click();const intake=ownerPage.getByRole('dialog',{name:'Mitarbeiter aufnehmen',exact:true});
+  await intake.getByLabel('Name',{exact:true}).fill('Invited Browser Employee');await intake.getByLabel('E-Mail',{exact:true}).fill('invited-browser-employee@example.invalid');
+  assert.equal(await intake.getByLabel('Benutzername',{exact:true}).inputValue(),username);await intake.getByRole('checkbox',{name:'Employee Entry Group',exact:true}).check();
+  await intake.getByRole('button',{name:'Aufnahme prüfen',exact:true}).click();assert.equal(await intake.getByRole('button',{name:'Aufnahme starten',exact:true}).isEnabled(),false);
+  assert.equal((await identityDb.query('SELECT count(*)::int AS count FROM users WHERE username=$1',[username])).rows[0].count,0);
+  await ownerPage.screenshot({path:'/tmp/od-employee-intake-review-desktop.png',fullPage:false});
+  await ownerPage.setViewportSize({width:390,height:844});await ownerPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const reviewSize=await intake.locator('.od-modal-panel').evaluate(element=>({scroll:element.scrollWidth,client:element.clientWidth}));assert.ok(reviewSize.scroll<=reviewSize.client,'Intake review must fit mobile width');
+  await ownerPage.screenshot({path:'/tmp/od-employee-intake-review-mobile.png',fullPage:false});await ownerPage.setViewportSize({width:1100,height:900});
+  await intake.getByRole('checkbox',{name:'Ich bestätige die Aufnahme und die ausgewählten Gruppenmitgliedschaften.',exact:true}).check();
+  const userCreation=ownerPage.waitForResponse(result=>new URL(result.url()).pathname==='/api/users'&&result.request().method()==='POST');
   const creation=ownerPage.waitForResponse(result=>new URL(result.url()).pathname==='/api/employee-invitations/manage/create');
-  await ownerPage.getByRole('button',{name:'Einladung erstellen',exact:true}).click();const invitationResponse=await creation;
+  await intake.getByRole('button',{name:'Aufnahme starten',exact:true}).click();const created=await userCreation;assert.equal(created.status(),201,await created.text());const employee=await created.json();assert.equal(employee.enabled,false);
+  const invitationResponse=await creation;
   assert.equal(invitationResponse.status(),201,await invitationResponse.text());const invitation=await invitationResponse.json();assert.equal(invitation.created,true);assert.equal(invitation.mailStatus,'not_configured');await ownerPage.getByText(/E-Mail-Versand ist nicht eingerichtet/).waitFor();
+  const linkedGroup=await ownerPage.request.get(origin+'/api/groups/'+entryGroup.id,{headers:{Authorization:'Bearer '+owner.body.access_token}});assert.equal(linkedGroup.status(),200,await linkedGroup.text());assert.deepEqual((await linkedGroup.json()).members,[employee.id]);
   const link=await ownerPage.getByLabel('Einmaliger Einladungslink',{exact:true}).inputValue();assert.equal(new URL(link).hash.slice(1),invitation.invitationToken);
   assert.equal((await authDb.query('SELECT count(*)::int AS n FROM users')).rows[0].n,0);
   await page.goto(link);await page.getByRole('heading',{name:'Einladung geprüft',exact:true}).waitFor();assert.equal(new URL(page.url()).hash,'');
   const browserSecrets=await page.evaluate(()=>[document.cookie,...Object.values(localStorage),...Object.values(sessionStorage)].join('|'));assert.equal(browserSecrets.includes(invitation.invitationToken),false);
   await page.getByLabel('Neues Passwort',{exact:true}).fill(password);await page.getByLabel('Passwort wiederholen',{exact:true}).fill(password);
   const acceptance=page.waitForResponse(result=>new URL(result.url()).pathname==='/api/employee-invitations/accept');await page.getByRole('button',{name:'Einladung annehmen und Zugang aktivieren',exact:true}).click();const accepted=await acceptance;
-  assert.equal(accepted.status(),200,await accepted.text());await page.getByRole('heading',{name:'Konto aktiviert',exact:true}).waitFor();
+  assert.equal(accepted.status(),200);await page.getByRole('heading',{name:'Konto aktiviert',exact:true}).waitFor();
   const credential=(await authDb.query('SELECT id,is_locked,security_revision FROM users WHERE username=$1',[username])).rows[0];assert.ok(credential);assert.equal(credential.is_locked,false);
   assert.equal((await identityDb.query('SELECT enabled FROM users WHERE id=$1',[employee.id])).rows[0].enabled,true);
   assert.equal((await identityDb.query('SELECT subject FROM identity_subject_links WHERE issuer=$1 AND user_id=$2',[logicalIssuer,employee.id])).rows[0].subject,credential.id);
@@ -1571,7 +1596,8 @@ async function reviewFirstFactor(page,username) {
   assert.equal(confirmed.status(),200,username+' first-factor confirmation: '+String(outcome.error||'unconfirmed').slice(0,100)); await page.getByText(/Ersteinrichtung bestätigt/).waitFor();
   assert.equal((await page.context().cookies()).some(cookie=>cookie.name==='od_session'),false); assert.equal(await page.getByText(setup.secret,{ exact:true }).count(),0); rememberFactor(username,setup.secret,counter);
 }
-test('real company registration UI persists one disabled tenant and candidate through actual credentials, issuer proof, BFF and status recovery', { timeout: 360000 }, async () => {
+// Three independently authenticated Owner journeys retain their own 300-second MFA window, plus registration setup.
+test('real company registration UI persists one disabled tenant and candidate through actual credentials, issuer proof, BFF and status recovery', { timeout: 960000 }, async () => {
   const isolated = await context({ onboarded: false }); const page = await isolated.newPage();
   try {
     await page.goto(origin + '/register'); await page.getByLabel('Benutzername', { exact: true }).fill('company-registration-owner'); await page.getByLabel('Aktuelles Passwort', { exact: true }).fill('disposable-password');
@@ -1641,6 +1667,7 @@ test('real company registration UI persists one disabled tenant and candidate th
     await page.screenshot({ path: '/tmp/od-business8-company-hierarchy.png', fullPage: true });
     const employeeIds = [];
     await page.goto(origin + '/users');
+    await page.getByText('Weitere Benutzeraktionen', { exact: true }).click();
     for (const [username, name] of [['browser-company-employee-one', 'Company Employee One'], ['browser-company-employee-two', 'Company Employee Two']]) {
       await page.getByRole('button', { name: 'Verzeichniseintrag erstellen', exact: true }).click(); await page.getByLabel('Benutzername', { exact: true }).fill(username); await page.getByLabel('E-Mail', { exact: true }).fill(username + '@example.invalid'); await page.getByLabel('Anzeigename', { exact: true }).fill(name);
       const pending = page.waitForResponse(response => new URL(response.url()).pathname === '/api/users' && response.request().method() === 'POST'); await page.getByRole('button', { name: 'Speichern', exact: true }).click(); const confirmed = await pending; assert.equal(confirmed.status(), 201, await confirmed.text()); const employee = await confirmed.json(); assert.equal(employee.enabled, false); employeeIds.push(employee.id); await page.getByRole('heading', { name, exact: true }).waitFor();
@@ -1769,6 +1796,13 @@ test('real company registration UI persists one disabled tenant and candidate th
     const companyLicenseAccessResponse = await checkingCompanyLicenseAccess; assert.equal(companyLicenseAccessResponse.status(), 200, await companyLicenseAccessResponse.text());
     assert.deepEqual(await companyLicenseAccessResponse.json(), { schemaVersion: 1, companyLicenseProtocol: 1, actorUserId: receipt.administratorId, tenantId: receipt.tenantId,
       permissions: ['company.apps.read', 'company.apps.create', 'company.apps.assign'], allocationMode: 'local-only', supportedTargets: ['user'] });
+    await page.getByText('Microsoft 365 · Anbieterbestand', { exact: true }).click();
+    const checkingCompanyProvider = page.waitForResponse(response => new URL(response.url()).pathname === companyRoute + '/provider' && response.request().method() === 'GET');
+    await page.getByRole('region', { name: 'Microsoft-365-Verbindung', exact: true }).getByRole('button', { name: 'Verbindung prüfen', exact: true }).click();
+    const companyProviderResponse = await checkingCompanyProvider; assert.equal(companyProviderResponse.status(), 200, await companyProviderResponse.text());
+    assert.deepEqual(await companyProviderResponse.json(), { schemaVersion: 1, companyLicenseProviderProtocol: 1, actorUserId: receipt.administratorId, tenantId: receipt.tenantId, provider: 'microsoft-365', state: 'not_configured' });
+    assert.equal(companyProviderResponse.headers()['cache-control'], 'no-store');
+    await page.getByText('Für diese Firma ist noch keine Microsoft-365-Verbindung eingerichtet.', { exact: true }).waitFor();
     await page.getByText('Lokaler Bestand und Wirkung von Zuweisungen', { exact: true }).click(); await page.getByText(/Keine Cloud-Zuweisung, Installation, SSO-Einrichtung oder Abrechnung/).waitFor();
     await page.getByRole('button', { name: 'Lizenzpool erstellen', exact: true }).click();
     const poolDialog = page.getByRole('alertdialog', { name: 'Lizenzpool erstellen', exact: true });
@@ -2054,7 +2088,17 @@ test('real company registration UI persists one disabled tenant and candidate th
       const response = await page.request.fetch(origin + route, { method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, ...(body ? { data: body } : {}) });
       return { status: response.status(), body: await response.json() };
     };
-    const accessOwnerToken = (await mediated(page)).body.access_token; const accessActors = new Map();
+    const initialOwnerClaims = JSON.parse(Buffer.from(ownerSession.body.access_token.split('.')[1], 'base64url'));
+    await login(page, 'company-registration-owner');
+    const accessOwnerSession = await mediated(page); assert.equal(accessOwnerSession.status, 200);
+    const accessOwnerToken = accessOwnerSession.body.access_token;
+    const accessOwnerClaims = JSON.parse(Buffer.from(accessOwnerToken.split('.')[1], 'base64url'));
+    assert.deepEqual([accessOwnerClaims.iss, accessOwnerClaims.sub, accessOwnerClaims.identity_authorization.userId, accessOwnerClaims.mfa_authorization.revision], [initialOwnerClaims.iss, initialOwnerClaims.sub, receipt.administratorId, initialOwnerClaims.mfa_authorization.revision]);
+    assert.notEqual(accessOwnerClaims.jti, initialOwnerClaims.jti); assert.ok(accessOwnerClaims.auth_time >= initialOwnerClaims.auth_time);
+    assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(accessOwnerClaims), true);
+    assert.ok(Math.floor(Date.now()/1000)-accessOwnerClaims.auth_time <= 300); assert.deepEqual(accessOwnerClaims.roles, []);
+    process.stdout.write('Independent offboarding Owner journey: same actor/factor, real password/TOTP login and new JTI; original MFA cutoff retained.\n');
+    const accessActors = new Map();
     for (const [name, roles] of [['company-access-operator', ['role-administrator', 'pim-administrator']], ['company-access-reviewer', ['admin', 'pim-approver']]]) {
       const account = await accessApi('/api/users', { method: 'POST', token: accessOwnerToken, body: { username: name, email: name + '@example.invalid' } }); assert.equal(account.status, 201, JSON.stringify(account.body));
       const enabled = await accessApi('/api/users/' + account.body.id, { method: 'PUT', token: accessOwnerToken, headers: { 'If-Match': require('../../../identity-service/src/DirectoryUsers').userEtag(account.body) }, body: { enabled: true } }); assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
@@ -2132,9 +2176,15 @@ test('real company registration UI persists one disabled tenant and candidate th
     assert.deepEqual(await offboardingAccount(), beforeOffboardingAccount); assert.deepEqual(await Promise.all(returnPoolIds.map(poolId => allocationState(poolId))), offboardingStates);
     assert.equal((await policyDb.query('SELECT count(*)::integer AS count FROM company_offboarding_jobs WHERE tenant_id=$1', [receipt.tenantId])).rows[0].count, 0);
     assert.equal(companyWrites.length, 9); await page.screenshot({ path: '/tmp/od-business15-offboarding-confirmation.png', fullPage: true });
-    const creatingOffboarding = page.waitForResponse(response => new URL(response.url()).pathname === workflowRoute && response.request().method() === 'POST');
+    // The UI request has a 60-second budget; its response observer must outlive that request.
+    const creatingOffboarding = page.waitForResponse(response => new URL(response.url()).pathname === workflowRoute && response.request().method() === 'POST', { timeout: 65000 });
     await offboardingDialog.getByRole('button', { name: 'Bestätigen', exact: true }).click();
-    const offboardingResponse = await creatingOffboarding; assert.equal(offboardingResponse.status(), 201, await offboardingResponse.text()); const offboarding = await offboardingResponse.json(); const offboardingJob = offboarding.workflow;
+    const offboardingResponse = await creatingOffboarding;
+    const offboardingAuthorization = offboardingResponse.request().headers().authorization; assert.match(offboardingAuthorization, /^Bearer [A-Za-z0-9._~-]+$/u);
+    const offboardingClaims = JSON.parse(Buffer.from(offboardingAuthorization.slice('Bearer '.length).split('.')[1], 'base64url'));
+    assert.equal(offboardingResponse.status(), 201, JSON.stringify({ response: await offboardingResponse.text(), authAgeSeconds: Math.floor(Date.now()/1000)-offboardingClaims.auth_time, sameOwner: offboardingClaims.identity_authorization?.userId === receipt.administratorId, provenMfa: require('../../../../../packages/mfa-authorization-contract').provenMfa(offboardingClaims) }));
+    assert.equal(offboardingClaims.auth_time, accessOwnerClaims.auth_time); assert.notEqual(offboardingClaims.jti, initialOwnerClaims.jti);
+    const offboarding = await offboardingResponse.json(); const offboardingJob = offboarding.workflow;
     assert.match(offboardingJob.id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u);
     assert.deepEqual(offboardingResponse.request().postDataJSON(), { workflowId: offboardingJob.id, userId: employeeIds[0], userRevision: offboardingPreview.user.userRevision, eligibilityRevision: offboardingPreview.user.eligibilityRevision, reason: offboardingReason, confirm: true });
     assert.deepEqual([offboarding.actorUserId, offboarding.tenantId, offboardingJob.userId, offboardingJob.createdBy, offboardingJob.phase, offboardingJob.totalLicenses, offboardingJob.completedLicenses, offboardingJob.failure], [receipt.administratorId, receipt.tenantId, employeeIds[0], receipt.administratorId, 'completed_local', 2, 2, null]);
@@ -2148,8 +2198,6 @@ test('real company registration UI persists one disabled tenant and candidate th
     const offboardingIdentityReceipt = (await identityDb.query(`SELECT record.operation_id,record.action,outbox.status FROM identity_company_offboarding_receipts record JOIN identity_company_offboarding_outbox outbox USING(tenant_id,workflow_id) WHERE record.tenant_id=$1 AND record.workflow_id=$2 AND record.user_id=$3`, [receipt.tenantId, offboardingJob.id, employeeIds[0]])).rows;
     assert.deepEqual(offboardingIdentityReceipt, [{ operation_id: offboardingJob.checkpoint.operationId, action: 'disabled', status: 'pending' }]);
     assert.equal(Object.keys(offboardingJob.checkpoint).length, 13);
-    const offboardingAuthorization = offboardingResponse.request().headers().authorization; assert.match(offboardingAuthorization, /^Bearer [A-Za-z0-9._~-]+$/u);
-    const offboardingClaims = JSON.parse(Buffer.from(offboardingAuthorization.slice('Bearer '.length).split('.')[1], 'base64url'));
     assert.deepEqual(offboardingClaims.roles, []); assert.equal(offboardingClaims.identity_authorization.userId, receipt.administratorId); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(offboardingClaims), true);
     const offboardingChildren = (await policyDb.query(`SELECT event.id,event.license_id,event.type,event.target_user_id,event.actor_user_id,event.correlation_id,event.before_state,event.proof,outbox.status,license_company_event_valid(event) AS valid
       FROM license_company_events event JOIN license_company_outbox outbox ON outbox.id=event.id WHERE event.tenant_id=$1 AND event.correlation_id=$2 ORDER BY event.license_id`, [receipt.tenantId, offboardingJob.id])).rows;
@@ -2307,7 +2355,7 @@ test('real company registration UI persists one disabled tenant and candidate th
       const operatorPage = await accessContext.newPage(); await login(operatorPage, 'company-access-operator');
       const accessCalls = []; const profileCalls = [];
       operatorPage.on('request', request => { const pathname = new URL(request.url()).pathname; if (pathname.startsWith(accessRoute)) accessCalls.push(request); if (pathname === '/api/users' || pathname === '/api/users/' + employeeIds[0]) profileCalls.push(request); });
-      await operatorPage.getByRole('navigation', { name: 'Hauptbereiche' }).getByRole('button', { name: 'People', exact: true }).click();
+      await operatorPage.getByRole('navigation', { name: 'Hauptbereiche' }).getByRole('button', { name: 'Personen', exact: true }).click();
       await operatorPage.waitForURL(url => url.pathname !== '/dashboard');
       if (new URL(operatorPage.url()).pathname !== '/offboarding-access') {
         await operatorPage.getByRole('navigation', { name: 'Bereichsnavigation' }).getByRole('button', { name: 'Offboarding: Rollen & PIM', exact: true }).click();
@@ -2465,7 +2513,7 @@ test('real company registration UI persists one disabled tenant and candidate th
       const beforeRecovery = await allReturnState(); await returnPanel.getByRole('button', { name: 'Ursprünglichen Versuch wiederherstellen', exact: true }).click(); const recovery = page.getByRole('alertdialog', { name: 'Ursprüngliche Rückgabeaufträge bestätigen', exact: true }); await recovery.waitFor(); await recovery.getByRole('checkbox', { name: 'Ich bestätige genau diese ursprünglichen Gerätezuweisungen.', exact: true }).check();
       const recoveringRequests = page.waitForResponse(response => new URL(response.url()).pathname === deviceOffboardingRoute && response.request().method() === 'POST'); await recovery.getByRole('button', { name: 'Bestätigen', exact: true }).click(); const recovered = await recoveringRequests; assert.equal(recovered.status(), 200, await recovered.text()); assert.deepEqual(recovered.request().postDataJSON(), requestInput); assert.deepEqual((await recovered.json()).results, requestedReturns.results.map(result => ({ ...result, status: 'already_requested' }))); assert.deepEqual(await allReturnState(), beforeRecovery);
     }
-    await page.getByRole('navigation', { name: 'Hauptbereiche' }).getByRole('button', { name: 'Devices', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Hauptbereiche' }).getByRole('button', { name: 'Geräte', exact: true }).click();
     await page.waitForURL(url => url.pathname === '/devices' || url.pathname === '/device-returns');
     const readingGeneralReturns = page.waitForResponse(response => new URL(response.url()).pathname === deviceReturnBase && response.request().method() === 'GET');
     if (new URL(page.url()).pathname !== '/device-returns') await page.getByRole('navigation', { name: 'Bereichsnavigation' }).getByRole('button', { name: 'Geräterückgaben', exact: true }).click();
@@ -2607,8 +2655,13 @@ test('real own-company blueprint Owner UI registers, independently activates and
         assert.equal(createdBlueprint.outcome, 'applied'); assert.equal(createdBlueprint.revision, '1'); assert.equal(createdBlueprint.publishedVersion, null);
         const blueprintCreateInput = createdBlueprintResponse.request().postDataJSON(); assert.deepEqual(blueprintCreateInput.draft.appPoolIds, [companyPool.id]); assert.deepEqual(JSON.parse(blueprintCreateInput.draft.configurations[0].payloadJson), { minutes: 5, requirePassword: true });
         const selectBlueprint = async target => {
-          const reading = target.waitForResponse(response => new URL(response.url()).pathname === blueprintPath && response.request().method() === 'GET');
-          await target.getByRole('button', { name: blueprintName, exact: true }).click(); const response = await reading; assert.equal(response.status(), 200, await response.text());
+          const choice = target.getByRole('button', { name: blueprintName, exact: true });
+          await choice.click({ trial: true });
+          const [response] = await Promise.all([
+            target.waitForResponse(response => new URL(response.url()).pathname === blueprintPath && response.request().method() === 'GET'),
+            choice.press('Enter'),
+          ]).catch(async error => { throw new Error(error.message + '\nBlueprint page: ' + (await target.locator('body').innerText()).slice(0,6000)); });
+          assert.equal(response.status(), 200, await response.text());
           await target.getByRole('region', { name: 'Blueprint-Details', exact: true }).waitFor(); return { body: await response.json(), etag: response.headers().etag };
         };
         const reloadBlueprint = async target => { await target.getByRole('button', { name: 'Aktuellen Blueprint-Stand neu laden', exact: true }).click(); return selectBlueprint(target); };
@@ -2840,7 +2893,9 @@ test('real recurring review UI separates configuration, independent MFA voting a
   }
 });
 
-test('real own-company Owner UI assigns pinned blueprints and displays actual license origins through negative offboarding', { timeout: 240000 }, async () => {
+// Include registration, first-factor enrollment and two real MFA logins in the
+// outer budget; each business phase keeps its own four-minute freshness check.
+test('real own-company Owner UI assigns pinned blueprints and displays actual license origins through negative offboarding', { timeout: 360000 }, async () => {
   const ownerUsername = 'company-assignment-owner'; const reviewerUsername = 'company-assignment-reviewer';
   const isolated = await context({ onboarded: false }); const page = await isolated.newPage();
   const savedEnvironment = Object.fromEntries(['NODE_ENV', 'CORS_ORIGIN', 'POLICY_SERVICE_URL', 'DEVICE_SERVICE_URL', 'DATABASE_URL'].map(name => [name, process.env[name]]));
@@ -2883,13 +2938,17 @@ test('real own-company Owner UI assigns pinned blueprints and displays actual li
     await page.getByLabel('Aktuelles Passwort', { exact: true }).fill('disposable-password'); const reconciling = page.waitForResponse(response => new URL(response.url()).pathname === '/api/company-registration/status'); await page.getByRole('button', { name: 'Bestehenden Status prüfen', exact: true }).click(); assert.equal((await reconciling).status(), 200);
     await page.getByLabel('Aktuelles Passwort', { exact: true }).fill('disposable-password'); await page.getByLabel('Ich bestätige die Aktivierung meiner freigegebenen Firma mit Pflicht-MFA und ohne globale Adminrechte.', { exact: true }).check();
     const activating = page.waitForResponse(response => new URL(response.url()).pathname === '/api/company-registration/activate'); await page.getByRole('button', { name: 'Freigegebene Firma aktivieren', exact: true }).click(); const activated = await activating; assert.equal(activated.status(), 200, await activated.text()); assert.equal((await activated.json()).status, 'active');
-    await reviewFirstFactor(page, ownerUsername); await login(page, ownerUsername); const ownerSession = await mediated(page); assert.equal(ownerSession.status, 200); const token = ownerSession.body.access_token;
+    await reviewFirstFactor(page, ownerUsername); await login(page, ownerUsername); const ownerSession = await mediated(page); assert.equal(ownerSession.status, 200); let token = ownerSession.body.access_token;
     const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')); assert.deepEqual(claims.roles, []); assert.equal(claims.identity_authorization.userId, registration.administratorId); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(claims), true); const startedAt = Date.now();
+    // BFF reads can issue a new JWT for the same original browser session.
+    const originalBrowserClaims = new Map([[claims.sid, claims]]);
     const verifyBrowserAuthorization = authorization => {
       assert.ok(/^Bearer [A-Za-z0-9._~-]+$/u.test(authorization || ''));
       const actual = jwt.verify(authorization.slice(7), require('node:crypto').createPublicKey(fs.readFileSync(path.join(directory, 'signing.pem'))), { algorithms: ['RS256'], issuer: logicalIssuer, audience: 'opendirectory-api' });
-      assert.equal(actual.sub, claims.sub); assert.equal(actual.sid, claims.sid); assert.deepEqual(actual.identity_authorization, claims.identity_authorization);
-      assert.deepEqual(actual.roles, []); assert.equal(actual.auth_time, claims.auth_time); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(actual), true);
+      const expected = originalBrowserClaims.get(actual.sid); assert.ok(expected, 'Gateway bearer must belong to an original authenticated BFF session');
+      assert.equal(actual.sub, claims.sub); assert.equal(actual.sid, expected.sid); assert.deepEqual(actual.identity_authorization, expected.identity_authorization); assert.equal(actual.identity_authorization.userId, registration.administratorId);
+      assert.deepEqual(actual.roles, []); assert.equal(actual.auth_time, expected.auth_time); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(actual), true);
+      return actual;
     };
     const api = async (route, { method = 'GET', body, headers = {} } = {}, expectedStatus = 200) => {
       const response = await fetch(gatewayOrigin + route, { method, headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -2953,10 +3012,15 @@ test('real own-company Owner UI assigns pinned blueprints and displays actual li
     await page.getByRole('region', { name: 'Gespeicherte Blueprint-Zuweisungen', exact: true }).getByRole('listitem').filter({ hasText: 'Blueprint ' + first.id + ' · Version 1 · Aktiv' }).getByRole('button', { name: 'Zuweisung entfernen', exact: true }).click(); const removingDialog = page.getByRole('alertdialog'); await removingDialog.getByLabel('Ich bestätige diese lokale Zuweisung.', { exact: true }).check();
     const removing = page.waitForResponse(response => new URL(response.url()).pathname === assignmentBase + '/' + firstBinding.assignmentId + '/remove' && response.request().method() === 'POST'); await removingDialog.getByRole('button', { name: 'Bestätigen', exact: true }).click(); const removed = await removing; assert.equal(removed.status(), 200, await removed.text()); const removal = await removed.json(); assert.equal(removal.pools[0].sourceRemoved, true); assert.equal(removal.pools[0].seatReleased, false); assert.equal(removal.pools[0].effectiveAssignmentRetained, true);
     assert.equal((await api(appV2 + '/pools/' + pool.id + '/assignments')).body.assignments[0].sources.length, 2); await page.getByRole('heading', { name: 'Lokale Rücknahme bestätigt', exact: true }).waitFor(); await page.screenshot({ path: '/tmp/od-business22-blueprint-removal.png', fullPage: true });
+    assert.ok(Date.now() - startedAt < 240000, 'Assignment phase must finish within its real MFA freshness budget');
+    await login(page, ownerUsername); const offboardingSession = await mediated(page); assert.equal(offboardingSession.status, 200); token = offboardingSession.body.access_token;
+    const offboardingClaims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')); assert.notEqual(offboardingClaims.sid, claims.sid); assert.ok(offboardingClaims.auth_time > claims.auth_time);
+    originalBrowserClaims.set(offboardingClaims.sid, offboardingClaims); verifyBrowserAuthorization('Bearer ' + token); const offboardingStartedAt = Date.now();
     await page.goto(origin + '/applications'); await page.getByRole('button', { name: 'Offboarding mit Blueprint-Rückgabe', exact: true }).click();
     await page.getByLabel('Blueprint-Offboarding Mitarbeiter-ID', { exact: true }).fill(employee.id); const checking = page.waitForResponse(response => new URL(response.url()).pathname === appV2 + '/users/' + employee.id + '/offboarding-preview'); await page.getByRole('button', { name: 'Blueprint-Offboarding-Vorschau laden', exact: true }).click(); const checked = await checking; assert.equal(checked.status(), 200, await checked.text()); const preview = await checked.json(); assert.equal(preview.licenseCount, 1); assert.equal(preview.bindingCount, 2);
     await page.getByLabel('Begründung des Blueprint-Offboardings', { exact: true }).fill('Actual browser confirms the original account disable and every license origin plus zero-app binding'); await page.getByRole('button', { name: 'Blueprint-Offboarding starten', exact: true }).click();
-    const offboardingDialog = page.getByRole('alertdialog'); await offboardingDialog.getByLabel('Ich bestätige diesen Blueprint-Offboarding-Schritt.', { exact: true }).check(); const offboardingRequest = page.waitForResponse(response => new URL(response.url()).pathname === appV2 + '/offboarding-workflows' && response.request().method() === 'POST'); await offboardingDialog.getByRole('button', { name: 'Bestätigen', exact: true }).click(); const offboarded = await offboardingRequest; assert.equal(offboarded.status(), 201, await offboarded.text()); const result = await offboarded.json();
+    const offboardingDialog = page.getByRole('alertdialog'); await offboardingDialog.getByLabel('Ich bestätige diesen Blueprint-Offboarding-Schritt.', { exact: true }).check(); const offboardingRequest = page.waitForResponse(response => new URL(response.url()).pathname === appV2 + '/offboarding-workflows' && response.request().method() === 'POST', { timeout: 65000 }); await offboardingDialog.getByRole('button', { name: 'Bestätigen', exact: true }).click(); const offboarded = await offboardingRequest; assert.equal(offboarded.status(), 201, await offboarded.text()); const result = await offboarded.json();
+    assert.equal(verifyBrowserAuthorization(offboarded.request().headers().authorization).sid, offboardingClaims.sid);
     assert.equal(result.workflow.phase, 'completed_local'); assert.equal(result.workflow.totalLicenses, 1); assert.equal(result.workflow.completedLicenses, 1); assert.equal(result.workflow.totalBindings, 2); assert.equal(result.workflow.completedBindings, 2); assert.equal(result.workflow.checkpoint.action, 'disabled'); assert.equal(Object.keys(result.workflow.checkpoint).length, 13); assert.equal(result.currentTarget.enabled, false);
     await page.getByRole('article', { name: 'Blueprint-Offboarding-Arbeitsstand', exact: true }).waitFor(); await page.screenshot({ path: '/tmp/od-business22-negative-offboarding.png', fullPage: true });
     assert.equal((await api(appV2 + '/pools/' + pool.id + '/assignments')).body.total, 0); assert.equal((await api('/api/licenses/company/pools/' + pool.id)).body.usedSeats, 0);
@@ -2964,9 +3028,9 @@ test('real own-company Owner UI assigns pinned blueprints and displays actual li
     const originalNegative = (await identityDb.query('SELECT receipt.*,outbox.status FROM identity_company_offboarding_receipts receipt JOIN identity_company_offboarding_outbox outbox USING(tenant_id,workflow_id) WHERE receipt.workflow_id=$1', [result.workflow.id])).rows; assert.equal(originalNegative.length, 1); assert.equal(originalNegative[0].operation_id, result.workflow.checkpoint.operationId); assert.equal(originalNegative[0].status, 'pending'); assert.equal(originalNegative[0].source.subject, claims.sub);
     assert.equal(assignmentWrites.length, 4); const assignmentGatewayRequests = gatewayRequests.filter(request => request.path.startsWith(assignmentBase)); assert.ok(assignmentGatewayRequests.length >= 10);
     for (const request of assignmentGatewayRequests) { verifyBrowserAuthorization(request.authorization); assert.ok(request.status < 400); }
-    assert.equal((await identityDb.query('SELECT count(*)::integer AS count FROM identity_role_assignments WHERE user_id=$1', [registration.administratorId])).rows[0].count, 0); assert.ok(Date.now() - startedAt < 240000);
+    assert.equal((await identityDb.query('SELECT count(*)::integer AS count FROM identity_role_assignments WHERE user_id=$1', [registration.administratorId])).rows[0].count, 0); assert.ok(Date.now() - offboardingStartedAt < 240000, 'Offboarding phase must finish within its new real MFA freshness budget');
     for (const table of ['mdm_commands', 'policy_device_operations']) assert.equal((await issuerDb.query('SELECT count(*)::integer AS count FROM ' + table)).rows[0].count, 0);
-    process.stdout.write('Slice22 actual Chrome: independently registered roleless Owner with original fresh BFF bearer through production gateway; actual UI pinned assignments A+B plus manual consume one seat; full origin display; source-only A removal; original045 negative workflow retires all remaining origins and zero-app binding; no MDM claim.\n');
+    process.stdout.write('Slice22 actual Chrome: independently registered roleless Owner with two original BFF sessions from real password/TOTP logins through production gateway; actual UI pinned assignments A+B plus manual consume one seat; full origin display; source-only A removal; original045 negative workflow retires all remaining origins and zero-app binding; no MDM claim.\n');
   } finally {
     await isolated.unrouteAll({ behavior: 'ignoreErrors' });
     await isolated.close();
@@ -2974,6 +3038,171 @@ test('real own-company Owner UI assigns pinned blueprints and displays actual li
     if (GatewayModule) await GatewayModule.closeDatabase();
     for (const [name, value] of Object.entries(savedEnvironment)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     await administration.query(`DROP SCHEMA IF EXISTS ${gatewaySchema} CASCADE`);
+  }
+});
+
+test('real own-company Owner inspects unconfigured Microsoft mappings through real MFA and preserves local stock', { timeout: 120000 }, async () => {
+  const ownerUsername = 'company-microsoft-owner';
+  const company = await require('../../../../../scripts/lib/company-owner-fixture.cjs').activeCompany(identityDb, identitySchema, logicalIssuer,
+    { subject: ownerUsername + '-subject', username: ownerUsername });
+  const isolated = await context(); const page = await isolated.newPage(); const writes = [];
+  try {
+    await reviewFirstFactor(page, ownerUsername); await login(page, ownerUsername); const original = await mediated(page); assert.equal(original.status, 200);
+    const claims = jwt.verify(original.body.access_token, require('node:crypto').createPublicKey(fs.readFileSync(path.join(directory, 'signing.pem'))), { algorithms: ['RS256'], issuer: logicalIssuer, audience: 'opendirectory-api' });
+    assert.deepEqual(claims.roles, []); assert.equal(claims.identity_authorization.userId, company.receipt.administratorId); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(claims), true);
+    const created = await page.request.post(origin + '/api/licenses/company/pools', { headers: { Authorization: 'Bearer ' + original.body.access_token }, data: {
+      name: 'Microsoft browser connection pool', vendor: 'Microsoft', description: 'Actual own local stock remains independent', totalSeats: 2, reason: 'Actual MFA owner prepares its own connection test pool' } });
+    assert.equal(created.status(), 201, await created.text()); const pool = await created.json();
+    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/licenses/company/provider/microsoft') && request.method() !== 'GET') writes.push(request); });
+    await page.setViewportSize({ width: 1440, height: 1100 }); await page.goto(origin + '/applications'); await page.getByRole('button', { name: pool.name, exact: true }).click();
+    await page.getByText('Microsoft 365 · Verknüpfungen dieses Lizenzpools', { exact: true }).click();
+    const panel = page.getByRole('region', { name: 'Microsoft-Verknüpfungen', exact: true });
+    const checking = page.waitForResponse(response => new URL(response.url()).pathname === '/api/licenses/company/provider/microsoft/state' && response.request().method() === 'GET');
+    await panel.getByRole('button', { name: 'Microsoft-Verknüpfungen laden', exact: true }).click();
+    const checked = await checking; assert.equal(checked.status(), 200, await checked.text()); assert.equal(checked.headers()['cache-control'], 'no-store');
+    assert.deepEqual(await checked.json(), { schemaVersion: 1, companyMicrosoftProtocol: 1, actorUserId: company.receipt.administratorId, tenantId: company.receipt.tenantId, state: 'not_configured', microsoftTenantId: null, connection: null });
+    await panel.getByText('Für diese Firma ist noch keine freigegebene Microsoft-Verbindung mit getrenntem Lese- und Schreibzugang eingerichtet.', { exact: true }).waitFor();
+    assert.equal(await panel.getByRole('heading', { name: 'Gespeicherte Kontozuordnungen', exact: true }).count(), 0); assert.equal(await panel.getByRole('button', { name: 'Microsoft-Verbindung bestätigen', exact: true }).count(), 0);
+    await panel.screenshot({ path: '/tmp/od-company-microsoft-unconfigured-desktop.png' });
+    await page.setViewportSize({ width: 390, height: 1000 }); const box = await panel.boundingBox(); assert.ok(box.x >= 0 && box.x + box.width <= 390);
+    await panel.screenshot({ path: '/tmp/od-company-microsoft-unconfigured-mobile.png' });
+    assert.deepEqual((await policyDb.query('SELECT used_seats,total_seats FROM license_catalog WHERE id=$1 AND business_tenant_id=$2', [pool.id, company.receipt.tenantId])).rows, [{ used_seats: 0, total_seats: 2 }]);
+    for (const table of ['company_microsoft_connections', 'company_microsoft_operations', 'company_microsoft_events']) assert.equal((await policyDb.query('SELECT count(*)::int AS count FROM ' + table + ' WHERE tenant_id=$1', [company.receipt.tenantId])).rows[0].count, 0);
+    assert.equal(writes.length, 0); assert.equal((await identityDb.query('SELECT count(*)::int AS count FROM identity_role_assignments WHERE user_id=$1', [company.receipt.administratorId])).rows[0].count, 0);
+  } finally { await isolated.unrouteAll({ behavior: 'ignoreErrors' }); await isolated.close(); }
+});
+
+test('real own-company Owner configures Microsoft fixture licensing and recovers, reviews and returns its actual local assignment', { timeout: 240000 }, async () => {
+  const ownerUsername = 'company-microsoft-configured-owner';
+  const company = await require('../../../../../scripts/lib/company-owner-fixture.cjs').activeCompany(identityDb, identitySchema, logicalIssuer,
+    { subject: ownerUsername + '-subject', username: ownerUsername });
+  const isolated = await context(); const page = await isolated.newPage(); let providerServer; let rejectFinish = false; let rejectedFinishes = 0;
+  const microsoftTenant = randomUUID(), readClient = randomUUID(), writeClient = randomUUID(), objectId = randomUUID(), skuId = randomUUID();
+  const providerWrites = [], providerRequests = []; const empty = { present: false, direct: false, active: false, plansMatch: false, inherited: false, accountEnabled: true }; let remote = { ...empty };
+  const readFilename = path.join(directory, 'configured-microsoft-read.json'), writeFilename = path.join(directory, 'configured-microsoft-write.json');
+  for (const [filename, clientId] of [[readFilename, readClient], [writeFilename, writeClient]]) fs.writeFileSync(filename, JSON.stringify({ schemaVersion: 1, provider: 'microsoft-365', consentReviewed: true, tenantId: microsoftTenant, clientId, clientSecret: 'explicit-browser-provider-fixture-only' }), { mode: 0o600 });
+  try {
+    await reviewFirstFactor(page, ownerUsername); await login(page, ownerUsername); const original = await mediated(page); assert.equal(original.status, 200);
+    const publicKey = require('node:crypto').createPublicKey(fs.readFileSync(path.join(directory, 'signing.pem')));
+    const claims = jwt.verify(original.body.access_token, publicKey, { algorithms: ['RS256'], issuer: logicalIssuer, audience: 'opendirectory-api' });
+    assert.deepEqual(claims.roles, []); assert.equal(claims.identity_authorization.userId, company.receipt.administratorId); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(claims), true);
+    const actualDatabase = { query: (...args) => policyDb.query(...args), getClient: async () => {
+      const client = await policyDb.getClient(); return { query: (...args) => {
+        if (rejectFinish && String(args[0]).includes('SELECT company_microsoft_finish(')) { rejectedFinishes++; return Promise.reject(new Error('Explicit browser receipt-loss fixture')); }
+        return client.query(...args);
+      }, release: destroy => client.release(destroy) };
+    } };
+    const express = require('express'); const providerApp = express(); providerApp.use(express.json());
+    providerApp.use(require('../../../policy-service/src/middleware/oidcAuth').oidcAuth());
+    providerApp.use('/api/licenses/company', require('../../../policy-service/src/middleware/licenseAccess').requireLicenseIdentity,
+      require('../../../policy-service/src/licenses/companyRoutes').companyLicenseRoutes(new (require('../../../policy-service/src/licenses/LicenseAllocator').LicenseAllocator)(actualDatabase), { microsoft: {
+        tenantId: company.receipt.tenantId, readFilename, writeFilename,
+        // Only the external Microsoft boundary is simulated; authentication, current authority and SQL stay real.
+        createReader: config => { assert.equal(config.tenantId, microsoftTenant); assert.equal(config.clientId, readClient); return { inspect: async () => [{ skuId, skuPartNumber: 'EXPLICIT_BROWSER_FIXTURE', appliesTo: 'User', capabilityStatus: 'Enabled', prepaidUnits: { enabled: 10, warning: 0, suspended: 0, lockedOut: 0 }, consumedUnits: remote.present ? 1 : 0 }] }; },
+        createGraph: config => {
+          assert.equal(config.tenantId, microsoftTenant); assert.equal(config.clientId, writeClient);
+          return { tenantId: microsoftTenant, tokens: { get: async () => 'explicit-browser-fixture-access-token', clear: () => {} },
+            readUser: async id => { assert.equal(id, objectId); return { id, accountEnabled: true }; },
+            inspect: async (id, sku, plans) => { assert.equal(id, objectId); assert.equal(sku, skuId); assert.deepEqual(plans, []); return { ...remote }; },
+            mutate: async (id, sku, plans, desired, token, attemptId) => {
+              assert.equal(id, objectId); assert.equal(sku, skuId); assert.deepEqual(plans, []); assert.equal(token, 'explicit-browser-fixture-access-token');
+              providerWrites.push({ objectId: id, skuId: sku, desired, attemptId }); remote = { present: desired, direct: desired, active: desired, plansMatch: desired, inherited: false, accountEnabled: true };
+            } };
+        },
+      } }));
+    providerServer = providerApp.listen(0, '127.0.0.1'); const providerBase = await serverBase(providerServer);
+    await isolated.route('**/api/licenses/company/provider/microsoft/**', async route => {
+      const req = route.request(), headers = await req.allHeaders(), authorization = headers.authorization;
+      assert.ok(authorization?.startsWith('Bearer ')); const actual = jwt.verify(authorization.slice(7), publicKey, { algorithms: ['RS256'], issuer: logicalIssuer, audience: 'opendirectory-api' });
+      assert.equal(actual.sid, claims.sid); assert.equal(actual.auth_time, claims.auth_time); assert.deepEqual(actual.identity_authorization, claims.identity_authorization); assert.deepEqual(actual.roles, []); assert.equal(require('../../../../../packages/mfa-authorization-contract').provenMfa(actual), true);
+      const parsed = new URL(req.url()); const forwarded = Object.fromEntries(['authorization', 'content-type', 'if-match', 'idempotency-key'].filter(key => headers[key]).map(key => [key, headers[key]]));
+      const response = await fetch(providerBase + parsed.pathname + parsed.search, { method: req.method(), headers: forwarded, ...(['GET', 'HEAD'].includes(req.method()) ? {} : { body: req.postDataBuffer() }) });
+      providerRequests.push({ path: parsed.pathname, method: req.method(), status: response.status, operationId: headers['idempotency-key'], tokenId: actual.jti });
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    const api = async (pathname, method = 'GET', data, headers = {}, expected = 200) => {
+      const response = await page.request.fetch(origin + pathname, { method, headers: { Authorization: 'Bearer ' + original.body.access_token, ...headers }, ...(data ? { data } : {}) });
+      assert.equal(response.status(), expected, await response.text()); return response.json();
+    };
+    const pool = await api('/api/licenses/company/pools', 'POST', { name: 'Configured Microsoft browser fixture pool', vendor: 'Microsoft', description: 'Real local assignment with an explicitly simulated external boundary', totalSeats: 2, reason: 'Actual MFA owner prepares the configured provider browser journey' }, {}, 201);
+    const localBase = '/api/licenses/company/v2/pools/' + pool.id;
+    let local = await api(localBase + '/assignment-preview', 'POST', { userId: company.receipt.administratorId });
+    await api(localBase + '/assignments', 'POST', { userId: company.receipt.administratorId, eligibilityRevision: local.target.eligibilityRevision, assignmentId: null, sources: [], reason: 'Actual canonical owner obtains one independently audited local seat', confirm: true }, { 'Idempotency-Key': randomUUID(), 'If-Match': '"company-pool-' + pool.id + '-' + local.poolRevision + '"' }, 201);
+    await page.setViewportSize({ width: 1440, height: 1100 }); await page.goto(origin + '/applications'); await page.getByRole('button', { name: pool.name, exact: true }).click();
+    await page.getByText('Microsoft 365 · Verknüpfungen dieses Lizenzpools', { exact: true }).click(); const panel = page.getByRole('region', { name: 'Microsoft-Verknüpfungen', exact: true });
+    const responseFor = async (suffix, click, status = 200) => {
+      const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(suffix) && response.request().method() === 'POST'); await click(); const response = await pending;
+      assert.equal(response.status(), status, await response.text()); return response.json();
+    };
+    const reload = async () => {
+      const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/provider/microsoft/history') && response.request().method() === 'GET');
+      await panel.getByRole('button', { name: 'Microsoft-Verknüpfungen laden', exact: true }).click(); assert.equal((await pending).status(), 200);
+      await panel.getByLabel('Begründung der Microsoft-Verknüpfung', { exact: true }).waitFor();
+    };
+    const metadata = async (button, suffix, status = 201) => {
+      await panel.getByLabel('Begründung der Microsoft-Verknüpfung', { exact: true }).fill('Actual browser owner explicitly reviews this provider mapping');
+      await panel.getByRole('button', { name: button, exact: true }).click(); const dialog = page.getByRole('alertdialog'); assert.equal(await dialog.getByRole('button', { name: 'Bestätigen', exact: true }).isDisabled(), true);
+      await dialog.getByRole('checkbox', { name: 'Ich bestätige diese Microsoft-Verknüpfung.', exact: true }).check();
+      return responseFor(suffix, () => dialog.getByRole('button', { name: 'Bestätigen', exact: true }).click(), status);
+    };
+    await reload(); await metadata('Microsoft-Verbindung bestätigen', '/connections'); await reload();
+    await panel.getByRole('button', { name: 'Microsoft-Produkte laden', exact: true }).click(); await panel.getByLabel('Microsoft-Produkt auswählen', { exact: true }).selectOption(skuId);
+    await metadata('Microsoft-Produkt verknüpfen', '/pools/' + pool.id + '/bind'); await reload();
+    await panel.getByRole('button', { name: 'Firmenbenutzer suchen', exact: true }).click(); await panel.getByLabel('Firmenbenutzer auswählen', { exact: true }).selectOption(company.receipt.administratorId);
+    await panel.getByLabel('Microsoft-Benutzer-ID', { exact: true }).fill(objectId); await metadata('Microsoft-Benutzer verknüpfen', '/users/' + company.receipt.administratorId + '/bind'); await reload();
+    const sync = async (status = 200) => {
+      await responseFor('/preview', () => panel.getByRole('button', { name: 'Microsoft-Lizenzabgleich prüfen', exact: true }).click());
+      await panel.getByLabel('Begründung des Microsoft-Lizenzabgleichs', { exact: true }).fill('Actual owner confirms exactly the newly observed provider action');
+      await panel.getByRole('button', { name: 'Microsoft-Lizenzabgleich vorbereiten', exact: true }).click(); const dialog = page.getByRole('alertdialog', { name: 'Microsoft-Lizenzabgleich bestätigen', exact: true });
+      await dialog.getByRole('checkbox', { name: 'Ich bestätige diesen Microsoft-Lizenzabgleich.', exact: true }).check();
+      return responseFor('/sync', () => dialog.getByRole('button', { name: 'Bestätigen', exact: true }).click(), status);
+    };
+    rejectFinish = true; await sync(503); rejectFinish = false; assert.equal(providerWrites.length, 1); assert.equal(rejectedFinishes, 2);
+    const interrupted = (await policyDb.query("SELECT * FROM company_microsoft_operations WHERE tenant_id=$1 AND action='sync'", [company.receipt.tenantId])).rows; assert.equal(interrupted.length, 1); assert.equal(interrupted[0].phase, 'dispatched'); assert.equal(interrupted[0].outcome, null);
+    await panel.getByRole('button', { name: 'Ursprünglichen Lizenzabgleich wiederaufnehmen', exact: true }).waitFor(); await reload();
+    const recovery = await responseFor('/recovery-preview', () => panel.getByRole('button', { name: 'Unterbrochenen Lizenzvorgang prüfen', exact: true }).click()); assert.equal(recovery.attempt.id, interrupted[0].id);
+    await panel.getByLabel('Begründung der Wiederherstellung', { exact: true }).fill('Actual current owner explicitly closes the interrupted receipt'); await panel.getByRole('button', { name: 'Wiederherstellung vorbereiten', exact: true }).click();
+    let dialog = page.getByRole('alertdialog', { name: 'Lizenzvorgang wiederherstellen', exact: true }); await dialog.getByRole('checkbox', { name: 'Ich bestätige diese Wiederherstellung ohne neue Lizenzanfrage.', exact: true }).check();
+    const recovered = await responseFor('/recover', () => dialog.getByRole('button', { name: 'Bestätigen', exact: true }).click()); assert.equal(recovered.result.status, 'unknown'); assert.equal(recovered.result.owned, false); assert.equal(providerWrites.length, 1);
+    const unknown = (await policyDb.query('SELECT source,request,permit_hash,outcome FROM company_microsoft_operations WHERE id=$1', [interrupted[0].id])).rows[0]; assert.equal(unknown.outcome.kind, 'unknown');
+    await page.getByRole('region', { name: 'Microsoft-Wiederherstellungsergebnis', exact: true }).waitFor(); await panel.screenshot({ path: '/tmp/od-company-microsoft-recovery-desktop.png' }); await reload();
+    const review = await responseFor('/review-preview', () => panel.getByRole('button', { name: 'Unklaren Lizenzversuch prüfen', exact: true }).click()); assert.deepEqual(review.decisions, ['adopt', 'release']);
+    const delay = Math.max(0, Date.parse(review.attempt.notBefore) - Date.now() + 40); assert.ok(delay <= 31000); if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    await responseFor('/review-preview', () => panel.getByRole('button', { name: 'Prüfung aktualisieren', exact: true }).click());
+    await panel.getByLabel('Entscheidung zum unklaren Versuch', { exact: true }).selectOption('adopt'); await panel.getByLabel('Begründung der Lizenzprüfung', { exact: true }).fill('Actual owner assumes management of this matching observed direct license');
+    await panel.getByRole('button', { name: 'Entscheidung vorbereiten', exact: true }).click(); dialog = page.getByRole('alertdialog', { name: 'Lizenzentscheidung bestätigen', exact: true });
+    await dialog.getByRole('checkbox', { name: 'Ich habe den ursprünglichen Versuch und den aktuellen Microsoft-Bestand geprüft und bestätige diese Entscheidung.', exact: true }).check();
+    const adopted = await responseFor('/review', () => dialog.getByRole('button', { name: 'Bestätigen', exact: true }).click()); assert.equal(adopted.result.status, 'confirmed'); assert.equal(adopted.result.owned, true); assert.equal(providerWrites.length, 1);
+    assert.deepEqual((await policyDb.query('SELECT source,request,permit_hash,outcome FROM company_microsoft_operations WHERE id=$1', [interrupted[0].id])).rows[0], unknown);
+    await page.getByRole('region', { name: 'Microsoft-Prüfentscheidung', exact: true }).waitFor(); await panel.screenshot({ path: '/tmp/od-company-microsoft-adopted-desktop.png' });
+    await page.setViewportSize({ width: 390, height: 1000 });
+    await page.evaluate(async () => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+    const decisionResult = page.getByRole('region', { name: 'Microsoft-Prüfentscheidung', exact: true }); await decisionResult.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    const box = await panel.boundingBox(); assert.ok(box.x >= 0 && box.x + box.width <= 390);
+    assert.equal(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true); assert.equal(await decisionResult.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+    await page.screenshot({ path: '/tmp/od-company-microsoft-adopted-mobile.png' }); await page.setViewportSize({ width: 1440, height: 1100 });
+    local = await api(localBase + '/assignment-preview', 'POST', { userId: company.receipt.administratorId });
+    await api(localBase + '/assignments/' + local.assignment.id + '/revoke', 'POST', { userId: company.receipt.administratorId, eligibilityRevision: local.target.eligibilityRevision, sources: local.assignment.sources, reason: 'Actual owner independently releases the local manual source before cloud return', confirm: true }, { 'Idempotency-Key': randomUUID(), 'If-Match': '"company-pool-' + pool.id + '-' + local.poolRevision + '"' });
+    await reload(); const removal = await sync(); assert.equal(removal.result.status, 'verifying'); assert.equal(removal.result.kind, 'acknowledged'); assert.equal(providerWrites.length, 2); assert.equal(providerWrites[1].desired, false);
+    await page.getByRole('heading', { name: 'Anbieterbestätigung ausstehend', exact: true }).waitFor(); await reload(); const confirmed = await sync(); assert.equal(confirmed.result.status, 'confirmed'); assert.equal(confirmed.result.owned, false); assert.equal(providerWrites.length, 2);
+    assert.deepEqual((await policyDb.query('SELECT used_seats,total_seats FROM license_catalog WHERE id=$1 AND business_tenant_id=$2', [pool.id, company.receipt.tenantId])).rows, [{ used_seats: 0, total_seats: 2 }]);
+    const evidence = (await policyDb.query('SELECT event.*,operation.source FROM company_microsoft_events event JOIN company_microsoft_operations operation ON operation.id=event.operation_id WHERE event.tenant_id=$1 ORDER BY event.created_at,event.id', [company.receipt.tenantId])).rows;
+    assert.ok(evidence.some(event => event.type === 'recover' && event.actor.kind === 'human' && event.actor.userId === company.receipt.administratorId)); assert.ok(evidence.some(event => event.type === 'review' && event.actor.kind === 'human'));
+    assert.ok(evidence.some(event => event.operation_id === interrupted[0].id && event.type === 'sync_finished' && event.actor.kind === 'workload' && event.actor.operationId === interrupted[0].id));
+    assert.equal((await policyDb.query('SELECT count(*)::int AS count FROM company_microsoft_outbox WHERE tenant_id=$1', [company.receipt.tenantId])).rows[0].count, evidence.length);
+    for (const event of evidence) { assert.equal(event.source.actorUserId, company.receipt.administratorId); assert.ok(providerRequests.some(req => req.tokenId === event.source.tokenId)); }
+    assert.equal((await identityDb.query('SELECT count(*)::int AS count FROM identity_role_assignments WHERE user_id=$1', [company.receipt.administratorId])).rows[0].count, 0);
+    assert.ok(providerRequests.every(req => req.status < 400 || req.path.endsWith('/sync') && req.status === 503));
+    process.stdout.write('Configured company Microsoft browser: actual roleless owner/password/TOTP/BFF/current authority/SQL/GUI; protected provider files and explicit external Graph fixture; one interrupted add, no resend through recovery/adoption, one separately confirmed return and independent absence.\n');
+  } catch (error) {
+    if (new URL(page.url()).pathname === '/applications') {
+      await page.screenshot({ path: '/tmp/od-company-microsoft-configured-failure.png', fullPage: true }).catch(() => {});
+      process.stderr.write('Configured Microsoft browser failure state: ' + (await page.locator('body').innerText().catch(() => '')).slice(-10000) + '\n');
+    }
+    throw error;
+  } finally {
+    rejectFinish = false; await isolated.unrouteAll({ behavior: 'ignoreErrors' }); await isolated.close();
+    if (providerServer?.listening) { providerServer.closeAllConnections(); await new Promise(resolve => providerServer.close(resolve)); }
   }
 });
 
@@ -3194,7 +3423,21 @@ test('real roleless Owner configures dynamic and nested groups in the UI and rec
 const completed=await waitForState(0);await page.getByRole('button',{name:'Automationen neu laden',exact:true}).click();
   const parentJob=completed.filter(job=>job.rule_id===parent.id).at(-1);const article=page.getByRole('article').filter({hasText:parentJob.id});await article.getByRole('button',{name:'Gruppenbericht anzeigen',exact:true}).click();
   const report=page.getByRole('complementary',{name:'Geprüfter Gruppenbericht',exact:true});await report.getByText(new RegExp(client.clientId)).waitFor();await report.getByText(/Regelmitglied entfernt/).waitFor();await report.scrollIntoViewIfNeeded();await page.screenshot({path:'/tmp/od-company-group-rule-automation-browser.png',fullPage:true});
-  const stopButtons=page.getByRole('button',{name:'Zeitplan stoppen',exact:true});while(await stopButtons.count()){await stopButtons.first().click();await page.getByText('Zeitplan gestoppt; bereits erstellte Jobs separat beachten.',{exact:true}).waitFor();}
+  // Complete in-flight worker observations before capturing the version used by each explicit UI stop.
+  await stop(worker);assert.equal(worker.exitCode,0,workerErrors);worker=null;
+  const loadingPlans=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/api/identity/automation/schedules'&&url.searchParams.get('grantId')===permission.id&&response.request().method()==='GET';});
+  await page.getByRole('button',{name:'Automationen neu laden',exact:true}).click();const loadedPlans=await loadingPlans;assert.equal(loadedPlans.status(),200,await loadedPlans.text());
+  const pendingPlans=new Map((await loadedPlans.json()).schedules.map(row=>[row.id,row]));assert.deepEqual([...pendingPlans.keys()].sort(),[childSchedule.id,parentSchedule.id].sort());
+  const stopButtons=page.getByRole('button',{name:'Zeitplan stoppen',exact:true}),{expect}=webRequire('@playwright/test');await expect(stopButtons).toHaveCount(pendingPlans.size,{timeout:30000});
+  for(let remaining=pendingPlans.size;remaining>0;remaining--){
+   const stopping=page.waitForResponse(response=>/^\/api\/identity\/automation\/schedules\/[^/]+\/disable$/.test(new URL(response.url()).pathname)&&response.request().method()==='POST');
+   await stopButtons.first().click();const stopped=await stopping;assert.equal(stopped.status(),200,await stopped.text());const actual=(await stopped.json()).schedule,original=pendingPlans.get(actual.id);assert.ok(original);
+   assert.equal(stopped.request().headers()['if-match'],'"company-automation-schedule-'+actual.id+'-'+original.revision+'"');assert.equal(actual.enabled,false);assert.equal(BigInt(actual.revision),BigInt(original.revision)+1n);pendingPlans.delete(actual.id);
+   await page.getByText('Zeitplan gestoppt; bereits erstellte Jobs separat beachten.',{exact:true}).waitFor();await expect(stopButtons).toHaveCount(remaining-1,{timeout:30000});
+  }
+  assert.equal(pendingPlans.size,0);
+  const stoppedPlans=(await identityDb.query("SELECT plan.enabled,event.actor,event.snapshot FROM identity_automation_schedules plan JOIN identity_automation_events event ON event.entity='schedule' AND event.entity_id=plan.id AND event.revision=plan.revision WHERE plan.id=ANY($1::uuid[])",[[childSchedule.id,parentSchedule.id]])).rows;
+  assert.equal(stoppedPlans.length,2);for(const plan of stoppedPlans){assert.equal(plan.enabled,false);assert.equal(plan.snapshot.enabled,false);assert.equal(plan.actor.kind,'owner');assert.equal(plan.actor.source.actorUserId,company.receipt.administratorId);}
   assert.equal(workerOutput.includes(client.clientSecret),false);assert.equal(workerOutput.includes(owner.body.access_token),false);
   await page.goto(origin+'/usergroups');await page.getByRole('button',{name:'Gruppe '+parent.name,exact:true}).click();await panel.getByRole('button',{name:'Gruppenregel-Historie',exact:true}).click();
   const appHistory=panel.getByRole('complementary',{name:'Gruppenregel-Historie',exact:true});await appHistory.getByText(new RegExp('App '+client.clientId)).first().waitFor();await appHistory.scrollIntoViewIfNeeded();await page.screenshot({path:'/tmp/od-company-group-rule-app-history.png',fullPage:true});
@@ -3268,12 +3511,18 @@ test('real protected PIM approver group scopes the actual HTTP queue and complet
   let pending=ownerPage.waitForResponse(response=>new URL(response.url()).pathname==='/api/identity/company-roles'&&response.request().method()==='POST');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();let response=await pending;assert.equal(response.status(),201,await response.text());const role=(await response.json()).role;
   const policy=ownerPage.getByRole('region',{name:'PIM-Genehmigungsrichtlinie'});await policy.getByLabel('Unabhängige Genehmigung erforderlich').check();await policy.getByLabel('Genehmigung durch').selectOption(group.id);await policy.getByRole('button',{name:'Genehmigungsrichtlinie speichern'}).click();dialog=ownerPage.getByRole('alertdialog');await dialog.getByLabel('Begründung').fill('Only the protected Engineering group may review these activations');
   pending=ownerPage.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/approval-policy')&&response.request().method()==='PUT');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();response=await pending;assert.equal(response.status(),200,await response.text());assert.equal((await response.json()).policy.reviewerGroupId,group.id);
-  await ownerPage.getByRole('button',{name:'Rolle vergeben',exact:true}).click();dialog=ownerPage.getByRole('alertdialog');await dialog.getByLabel('Person auswählen').selectOption(recipient.userId);await dialog.getByLabel('Begründung').fill('The actual employee may request this task through PIM');pending=ownerPage.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/eligibilities')&&response.request().method()==='POST');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();response=await pending;assert.equal(response.status(),201,await response.text());
+  await ownerPage.goto(origin+'/users?selected='+recipient.userId);await ownerPage.getByRole('link',{name:'Firmenrolle zuweisen',exact:true}).click();
+  const returnPath='/company-roles?userId='+recipient.userId;await ownerPage.waitForURL(origin+returnPath);await ownerPage.getByText('Aufgabe für '+recipient.name+' zuweisen',{exact:true}).waitFor();
+  await ownerPage.goto(origin+'/api/auth/oidc/login?'+new URLSearchParams({returnTo:returnPath}));await finishLogin(ownerPage,username,returnPath);
+  const freshOwner=await mediated(ownerPage);assert.equal(freshOwner.status,200);ownerHeaders.Authorization='Bearer '+freshOwner.body.access_token;
+  await ownerPage.getByText('Aufgabe für '+recipient.name+' zuweisen',{exact:true}).waitFor();await ownerPage.getByRole('row').filter({hasText:role.name}).getByRole('button',{name:'Zuweisen',exact:true}).click();dialog=ownerPage.getByRole('alertdialog');assert.equal(await dialog.getByLabel('Person auswählen').count(),0);assert.equal(await dialog.getByLabel('Vergabeart').count(),0);
+  assert.equal((await identityDb.query('SELECT count(*)::int AS count FROM identity_company_role_eligibilities WHERE target_id=$1',[recipient.userId])).rows[0].count,0);
+await dialog.getByLabel('Begründung').fill('The actual employee may request this task through PIM');pending=ownerPage.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/eligibilities')&&response.request().method()==='POST');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();response=await pending;assert.equal(response.status(),201,await response.text());
   const signInWithMfa=async(page,name)=>{await login(page,name);const original=await mediated(page);assert.equal(original.status,200);const headers={Authorization:'Bearer '+original.body.access_token,'Content-Type':'application/json'};
    const setup=await fetch(issuerBase+'/api/mfa/enroll',{method:'POST',headers,body:JSON.stringify({username:name,password:'disposable-password'})});assert.equal(setup.status,200,await setup.clone().text());const factor=await setup.json(),counter=Math.floor(Date.now()/30000)-1;
    const confirmed=await fetch(issuerBase+'/api/mfa/confirm',{method:'POST',headers,body:JSON.stringify({code:totp(factor.secret,counter)})});assert.equal(confirmed.status,200,await confirmed.clone().text());rememberFactor(name,factor.secret,counter);await page.context().clearCookies();await login(page,name);
   };
-  const employeePage=await recipientContext.newPage();await signInWithMfa(employeePage,'company-pim-group-recipient');await employeePage.goto(origin+'/pim');const mine=employeePage.getByRole('region',{name:'Eigene Firmenrollen aktivieren'});await mine.getByRole('button',{name:'Aktivieren',exact:true}).click();dialog=employeePage.getByRole('alertdialog');await dialog.getByLabel('Dauer (Minuten)').fill('10');await dialog.getByLabel('Begründung').fill('Read this company directory for the approved Engineering task');pending=employeePage.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/requests')&&response.request().method()==='POST');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();response=await pending;assert.equal(response.status(),201,await response.text());const request=(await response.json()).request;
+  const employeePage=await recipientContext.newPage();await signInWithMfa(employeePage,'company-pim-group-recipient');await employeePage.goto(origin+'/pim');const mine=employeePage.getByRole('region',{name:'Eigene Firmenrollen aktivieren'});await mine.getByRole('button',{name:'Aktivieren',exact:true}).click();dialog=employeePage.getByRole('alertdialog');await dialog.getByLabel('Gewünschte Dauer').selectOption('custom');await dialog.getByLabel('Dauer (Minuten)').fill('10');await dialog.getByLabel('Begründung').fill('Read this company directory for the approved Engineering task');pending=employeePage.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/requests')&&response.request().method()==='POST');await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();response=await pending;assert.equal(response.status(),201,await response.text());const request=(await response.json()).request;
   const bypass=await fetch(identityBase+'/api/identity/company-pim-approvals/requests/'+request.id+'/approve',{method:'POST',headers:{...ownerHeaders,'If-Match':'"company-request-'+request.id+'-'+request.revision+'"'},body:JSON.stringify({reason:'An actual owner must not bypass the configured reviewer group',confirm:true})});assert.equal(bypass.status,403);
   const reviewPage=await reviewContext.newPage();await signInWithMfa(reviewPage,'company-pim-group-reviewer');const principal=await mediated(reviewPage);assert.equal(principal.status,200);assert.ok(!JSON.parse(Buffer.from(principal.body.access_token.split('.')[1],'base64url')).roles.includes('pim-approver'));
   const access=await fetch(identityBase+'/api/identity/access',{headers:{Authorization:'Bearer '+principal.body.access_token}});assert.equal(access.status,200);const permissions=(await access.json()).permissions;assert.ok(permissions.includes('company.pim.requests.review'));assert.ok(!permissions.includes('company.roles.manage'));assert.ok(!permissions.includes('pim.requests.review'));

@@ -19,7 +19,7 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     networks:
       - opendirectory
     healthcheck:
@@ -35,7 +35,7 @@ services:
     volumes:
       - redis-data:/data
     ports:
-      - "6379:6379"
+      - "${REDIS_HOST_PORT:-6379}:6379"
     networks:
       - opendirectory
     healthcheck:
@@ -67,8 +67,8 @@ services:
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${RABBITMQ_HOST_PORT:-5672}:5672"
+      - "${RABBITMQ_UI_HOST_PORT:-15672}:15672"
     networks:
       - opendirectory
 
@@ -172,7 +172,7 @@ services:
       - JWKS_URI=http://oauth-provider:3010/.well-known/jwks.json
       - OIDC_ACCESS_STATE_URL=http://oauth-provider:3010/oauth/access-state
     ports:
-      - "3001:3001"
+      - "${IDENTITY_HOST_PORT:-3001}:3001"
     networks:
       - opendirectory
     depends_on:
@@ -183,7 +183,7 @@ services:
       rabbitmq:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3001/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -390,7 +390,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3004/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3004/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -408,6 +408,11 @@ services:
     environment:
       - NODE_ENV=${NODE_ENV:-development}
       - PORT=3005
+      - AUTH_SERVICE_URL=http://auth-service:3002
+      - USER_SERVICE_URL=http://identity-service:3001
+      - DEVICE_SERVICE_URL=http://device-service:3003
+      - POLICY_SERVICE_URL=http://policy-service:3004
+      - API_GATEWAY_URL=http://api-gateway:8080
       # src/db/client.js prefers DATABASE_URL and only falls back to the
       # discrete DB_HOST/DB_NAME/... vars from src/config/index.js. Using
       # DATABASE_URL here matches the rest of the fleet and avoids the
@@ -425,7 +430,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3005/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3005/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -603,7 +608,7 @@ services:
       - API_BACKEND_CLIENT_ID=${API_BACKEND_CLIENT_ID:-api-backend}
       - API_BACKEND_CLIENT_SECRET=${API_BACKEND_CLIENT_SECRET:-}
     ports:
-      - "8080:8080"
+      - "${PORT_8080_HOST:-8080}:8080"
     networks:
       - opendirectory
     depends_on:
@@ -612,7 +617,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -635,12 +640,13 @@ services:
       - LLDAP_ADMIN_USER=admin
       - LLDAP_ADMIN_PASSWORD=${LLDAP_ADMIN_PASSWORD:?LLDAP_ADMIN_PASSWORD must be set in .env}
       - GRAFANA_URL=${GRAFANA_URL:-http://grafana:3000}
+      - GRAFANA_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?GRAFANA_PASSWORD must be set in .env}
       - PROMETHEUS_URL=${PROMETHEUS_URL:-http://prometheus:9090}
       - VAULT_URL=${VAULT_URL:-http://vault:8200}
       - OIDC_ISSUER=${OAUTH_ISSUER:-https://opendirectory.local}
       - JWKS_URI=http://oauth-provider:3010/.well-known/jwks.json
     ports:
-      - "4000:4000"
+      - "${PORT_4000_HOST:-4000}:4000"
     networks:
       - opendirectory
     depends_on:
@@ -649,7 +655,7 @@ services:
       lldap:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:4000/health', r => process.exit(r.statusCode < 300 ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -686,7 +692,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3006/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3006/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -745,7 +751,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3007/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3007/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -777,9 +783,9 @@ services:
       - "3010:3010"   # REST API
       - "389:389"     # LDAP
       - "636:636"     # LDAPS
-      - "88:88"       # Kerberos
-      - "88:88/udp"   # Kerberos UDP
-      - "464:464"     # kpasswd
+      - "${SAMBA_KRB_HOST_PORT:-88}:88"
+      - "${SAMBA_KRB_HOST_PORT:-88}:88/udp"
+      - "${SAMBA_KPASSWD_HOST_PORT:-464}:464"
       - "445:445"     # SMB / CIFS
       - "135:135"     # DCE/RPC endpoint mapper
       - "3268:3268"   # Global Catalog
@@ -832,7 +838,7 @@ services:
       - POLICY_SERVICE_URL=http://policy-service:3004
       - LICENSE_ADAPTER_URL=http://license-management:3018
     ports:
-      - "3000:3000"
+      - "${WEB_HOST_PORT:-3000}:3000"
     networks:
       - opendirectory
     depends_on:
@@ -840,7 +846,7 @@ services:
       - integration-service
       - app-store
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -895,11 +901,11 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
     ports:
-      - "9090:9090"
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
     networks:
       - opendirectory
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9090/-/healthy"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -981,6 +987,8 @@ services:
   policy-simulator:
     build:
       context: ./services/enterprise/policy-simulator
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-policy-simulator
     environment:
       PORT: 3901
@@ -1006,6 +1014,8 @@ services:
   security-scanner:
     build:
       context: ./services/enterprise/security-scanner
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-security-scanner
     environment:
       PORT: 3902
@@ -1032,6 +1042,8 @@ services:
   device-lifecycle:
     build:
       context: ./services/enterprise/device-lifecycle
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-device-lifecycle
     environment:
       PORT: 3903
@@ -1057,6 +1069,8 @@ services:
   antivirus-protection:
     build:
       context: ./services/enterprise/antivirus-protection
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-antivirus-protection
     environment:
       PORT: 3905
@@ -1092,6 +1106,8 @@ services:
   auto-remediation:
     build:
       context: ./services/enterprise/auto-remediation
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-auto-remediation
     environment:
       PORT: 3904
@@ -1193,13 +1209,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3011/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3011/health"]
       interval: 30s
       timeout: 10s
       retries: 3
 
   certificate-authority:
-    build: ./services/core/certificate-authority
+    build:
+      context: ./services/core/certificate-authority
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     ports:
       - "3012:3012"
     environment:
@@ -1270,7 +1289,10 @@ services:
   # Requires an MDM push certificate from https://identity.apple.com/pushcert/
   # Set APNS_CERT and APNS_KEY as base64-encoded PEM strings.
   apple-mdm:
-    build: ./services/core/apple-mdm
+    build:
+      context: ./services/core/apple-mdm
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-apple-mdm
     ports:
       - "3014:3014"

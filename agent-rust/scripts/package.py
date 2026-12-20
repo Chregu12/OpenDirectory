@@ -2,7 +2,7 @@
 """Package one verified native agent; never label host code as another architecture."""
 import argparse, gzip, hashlib, io, json, os, pathlib, re, struct, tarfile, zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-TARGETS={'x86_64-unknown-linux-gnu':('linux','x86_64'),'aarch64-unknown-linux-gnu':('linux','aarch64'),'x86_64-apple-darwin':('macos','x86_64'),'aarch64-apple-darwin':('macos','aarch64'),'x86_64-pc-windows-msvc':('windows','x86_64')}
+TARGETS={'x86_64-unknown-linux-musl':('linux','x86_64'),'aarch64-unknown-linux-musl':('linux','aarch64'),'x86_64-apple-darwin':('macos','x86_64'),'aarch64-apple-darwin':('macos','aarch64'),'x86_64-pc-windows-msvc':('windows','x86_64')}
 def identity(data):
  if data[:4]==b'\x7fELF' and data[4:6]==b'\x02\x01':return ('linux',{62:'x86_64',183:'aarch64'}.get(struct.unpack_from('<H',data,18)[0]))
  if data[:4]==b'\xcf\xfa\xed\xfe':return ('macos',{0x01000007:'x86_64',0x0100000c:'aarch64'}.get(struct.unpack_from('<I',data,4)[0]))
@@ -16,7 +16,7 @@ def package(binary,target,output,commit,epoch):
  raw=binary.read_bytes();platform,architecture=TARGETS[target]
  if identity(raw)!=(platform,architecture):raise ValueError('Binary architecture/platform does not match package target')
  name=f'opendirectory-agent-{version}-{platform}-{architecture}';filename='od-agent-service'+('.exe' if platform=='windows' else '')
- manifest={'schemaVersion':1,'version':version,'platform':platform,'architecture':architecture,'target':target,'sourceCommit':commit,'binary':filename,'binarySha256':hashlib.sha256(raw).hexdigest(),'osCodeSigning':'not-configured','minimumServerVersion':'1.0.48','linuxRuntime':'glibc 2.39 or newer and OpenSSL 3 runtime libraries' if platform=='linux' else None}
+ manifest={'schemaVersion':1,'version':version,'platform':platform,'architecture':architecture,'target':target,'sourceCommit':commit,'binary':filename,'binarySha256':hashlib.sha256(raw).hexdigest(),'osCodeSigning':'not-configured','minimumServerVersion':'1.0.48','linuxRuntime':'statically linked (musl); no glibc or OpenSSL runtime required' if platform=='linux' else None}
  files={filename:(raw,0o755),'manifest.json':((json.dumps(manifest,indent=2)+'\n').encode(),0o644),'README.md':((ROOT/'PACKAGE-README.md').read_bytes(),0o644)}
  output.mkdir(parents=True,exist_ok=True)
  if platform=='windows':
