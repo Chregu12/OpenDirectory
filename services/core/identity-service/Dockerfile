@@ -16,6 +16,8 @@ COPY packages/device-compliance-contract.js /packages/device-compliance-contract
 COPY packages/device-delegation-contract.js /packages/device-delegation-contract.js
 COPY packages/device-scope-contract.js /packages/device-scope-contract.js
 COPY packages/device-ou-contract.js /packages/device-ou-contract.js
+COPY packages/device-ou-retirement-contract.js /packages/device-ou-retirement-contract.js
+COPY packages/device-return-scope-contract.js /packages/device-return-scope-contract.js
 COPY packages/company-license-contract/ /packages/company-license-contract/
 COPY packages/company-automation-contract.js /packages/company-automation-contract.js
 COPY packages/company-app-contract.js /packages/company-app-contract.js
