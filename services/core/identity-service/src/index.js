@@ -195,6 +195,10 @@ for (const [path, method] of [['/api/identity/device-ou-retirement', 'read'], ['
   if (Object.keys(req.query).length || req.headers['x-api-key'] !== undefined || req.headers['x-od-device-ou-retirement-protocol'] !== '1') return res.status(400).json({ error: 'Exact original OU retirement source request required' });
   res.set('Cache-Control', 'no-store').json(await deviceOuRetirementAuthority[method](req.body, req.user, req.headers.authorization));
 }));
+app.post('/api/identity/device-organizational-units/status', asyncRoute(async (req, res) => {
+  if (Object.keys(req.query).length || req.headers['x-api-key'] !== undefined) return res.status(400).json({ error: 'Exact current OU request required' });
+  res.set('Cache-Control', 'no-store').json(await deviceOuAuthority.status(req.body, req.user, req.headers.authorization));
+}));
 app.get('/api/identity/device-compliance', asyncRoute(async (req, res) => {
   if (Object.keys(req.query).length || Object.keys(req.body || {}).length || req.headers['x-api-key'] !== undefined || req.headers['x-od-device-scope-protocol'] !== undefined && req.headers['x-od-device-scope-protocol'] !== '1') return res.status(400).json({ error: 'Exact compliance source request required' });
   res.set('Cache-Control', 'no-store').json(await deviceInventoryAuthority[req.headers['x-od-device-scope-protocol'] === '1'?'readScoped':'read'](req.user, req.headers.authorization, null, true));
