@@ -713,6 +713,8 @@ services:
   security-scanner:
     build:
       context: ./services/enterprise/security-scanner
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-security-scanner
     environment:
       PORT: 3902
@@ -744,6 +746,8 @@ services:
   auto-remediation:
     build:
       context: ./services/enterprise/auto-remediation
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-auto-remediation
     environment:
       PORT: 3904
@@ -781,6 +785,8 @@ services:
   device-lifecycle:
     build:
       context: ./services/enterprise/device-lifecycle
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-device-lifecycle
     environment:
       PORT: 3903
@@ -842,6 +848,8 @@ services:
   policy-simulator:
     build:
       context: ./services/enterprise/policy-simulator
+      additional_contexts:
+        eventbus: ./packages/grpc-event-bus
     container_name: od-policy-simulator
     environment:
       PORT: 3901
