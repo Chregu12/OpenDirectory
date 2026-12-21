@@ -262,6 +262,7 @@ services:
       - OAUTH_WEB_CLIENT_ID=${BROWSER_AUTH_CLIENT_ID:-web-app}
       - OAUTH_WEB_CLIENT_SECRET_FILE=/run/opendirectory/web-client.secret
       - OAUTH_WEB_REDIRECT_URIS=${OAUTH_WEB_REDIRECT_URIS:-["https://opendirectory.local/auth/callback"]}
+      - OAUTH_WEB_ADMIN_USER_IDS=${OAUTH_WEB_ADMIN_USER_IDS:-[]}
       - OAUTH_WEB_ALLOW_HTTP_LOOPBACK=${BROWSER_AUTH_ALLOW_HTTP_LOOPBACK:-false}
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be set in .env}
       - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379
