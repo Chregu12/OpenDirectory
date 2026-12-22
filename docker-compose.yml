@@ -815,6 +815,20 @@ services:
     build:
       context: .
       dockerfile: frontend/web-app/Dockerfile
+      # Next.js bakes rewrite destinations into the build, so the Compose
+      # service names must be passed at build time (the Dockerfile defaults
+      # target the Helm release names).
+      args:
+        INTEGRATION_SERVICE_URL: http://integration-service:4000
+        AUTH_SERVICE_URL: http://auth-service:3002
+        IDENTITY_SERVICE_URL: http://identity-service:3001
+        API_BACKEND_URL: http://api-backend:8080
+        DEVICE_SERVICE_URL: http://device-service:3003
+        POLICY_SERVICE_URL: http://policy-service:3004
+        LICENSE_ADAPTER_URL: http://license-management:3018
+        CORE_GATEWAY_URL: http://api-gateway:8080
+        OAUTH_PROVIDER_URL: http://oauth-provider:3010
+        APP_STORE_URL: http://app-store:3906
     container_name: od-web-app
     user: "${WEB_SERVICE_UID:-1001}:${WEB_SERVICE_GID:-1001}"
     restart: unless-stopped
