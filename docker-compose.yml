@@ -852,6 +852,11 @@ services:
       - CORE_GATEWAY_URL=http://api-gateway:8080
       - POLICY_SERVICE_URL=http://policy-service:3004
       - LICENSE_ADAPTER_URL=http://license-management:3018
+      - API_BACKEND_URL=http://api-backend:8080
+      - AUTH_SERVICE_URL=http://auth-service:3002
+      - IDENTITY_SERVICE_URL=http://identity-service:3001
+      - DEVICE_SERVICE_URL=http://device-service:3003
+      - OAUTH_PROVIDER_URL=http://oauth-provider:3010
     ports:
       - "${WEB_HOST_PORT:-3000}:3000"
     networks:
