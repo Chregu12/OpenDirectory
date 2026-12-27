@@ -79,9 +79,9 @@ class PrinterManager extends EventEmitter {
           error_rate DECIMAL
         );
 
-        CREATE INDEX idx_printer_status ON printers(status);
-        CREATE INDEX idx_printer_location ON printers(location);
-        CREATE INDEX idx_printer_stats_time ON printer_stats(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_printer_status ON printers(status);
+        CREATE INDEX IF NOT EXISTS idx_printer_location ON printers(location);
+        CREATE INDEX IF NOT EXISTS idx_printer_stats_time ON printer_stats(timestamp);
       `);
       
       this.logger.info('Database initialized');

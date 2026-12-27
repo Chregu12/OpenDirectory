@@ -16,12 +16,19 @@ const pool = new Pool({
 });
 
 let _available = false;
+let initialized = null;
 
 /**
  * Run the SQL migration file and mark DB as available.
+ * Runs once per process; later calls wait for the same result.
  * On any error the module degrades gracefully (in-memory fallback remains active).
  */
-async function initDb() {
+function initDb() {
+  initialized ||= runMigration();
+  return initialized;
+}
+
+async function runMigration() {
   try {
     const migrationPath = path.join(__dirname, '..', 'migrations', '001_network.sql');
     const sql = fs.readFileSync(migrationPath, 'utf8');

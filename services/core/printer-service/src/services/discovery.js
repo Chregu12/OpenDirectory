@@ -8,6 +8,12 @@ const dgram = require('dgram');
 const axios = require('axios');
 const winston = require('winston');
 
+const DEFAULT_SUBNET = process.env.PRINTER_DISCOVERY_SUBNET || '192.168.1.0/24';
+
+// Only probe the IPP port. Raw print ports (9100, 515) must never receive a
+// request: the printer prints whatever arrives there, HTTP headers included.
+const IPP_PORTS = [631];
+
 class PrinterDiscoveryService {
   constructor() {
     this.logger = winston.createLogger({
@@ -32,11 +38,11 @@ class PrinterDiscoveryService {
     }
     
     if (method === 'all' || method === 'snmp') {
-      discoveries.push(this.discoverSNMP(subnet || '192.168.1.0/24', timeout));
+      discoveries.push(this.discoverSNMP(subnet || DEFAULT_SUBNET, timeout));
     }
     
     if (method === 'all' || method === 'ipp') {
-      discoveries.push(this.discoverIPP(subnet || '192.168.1.0/24', timeout));
+      discoveries.push(this.discoverIPP(subnet || DEFAULT_SUBNET, timeout));
     }
     
     if (method === 'all' || method === 'wsd') {
@@ -207,12 +213,11 @@ class PrinterDiscoveryService {
   async discoverIPP(subnet, timeout) {
     const printers = [];
     const ips = this.generateIPRange(subnet);
-    const ports = [631, 9100, 515, 80, 443];
     
     const discoveries = [];
     ips.forEach(ip => {
-      ports.forEach(port => {
-        discoveries.push(this.probeIPP(ip, port, timeout / (ips.length * ports.length)));
+      IPP_PORTS.forEach(port => {
+        discoveries.push(this.probeIPP(ip, port, timeout / (ips.length * IPP_PORTS.length)));
       });
     });
     
@@ -326,6 +331,11 @@ class PrinterDiscoveryService {
   }
 
   startAutoDiscovery(interval = 300000) {
+    if (process.env.ENABLE_PRINTER_DISCOVERY !== 'true') {
+      this.logger.info('Automatic printer discovery is off (ENABLE_PRINTER_DISCOVERY)');
+      return;
+    }
+
     this.logger.info('Starting automatic printer discovery');
     
     // Initial discovery

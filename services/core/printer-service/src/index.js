@@ -24,6 +24,7 @@ const catalogRoutes = require('./routes/catalogRoutes');
 const PrinterApplicationService = require('./application/PrinterApplicationService');
 const createPrinterRoutes = require('./routes/printerRoutes');
 const { oidcAuth } = require('./middleware/oidcAuth');
+const requireScanning = require('./middleware/requireScanning');
 
 const app = express();
 const server = createServer(app);
@@ -182,6 +183,12 @@ function broadcastJobStatus(jobId, status) {
 // print-job-queue (read/cancel) — layered behind PrinterApplicationService.
 // See routes/printerRoutes.js for the extracted route definitions.
 app.use(createPrinterRoutes(printerAppService));
+
+// Scanner access can be turned off in config/settings.env.
+app.use(
+  ['/api/scanners', '/api/scan', '/api/printer/scanners', '/api/printer/test-scan'],
+  requireScanning
+);
 
 // POST /api/printer/test-scan — verify scanner reachability via eSCL
 app.post('/api/printer/test-scan', async (req, res) => {

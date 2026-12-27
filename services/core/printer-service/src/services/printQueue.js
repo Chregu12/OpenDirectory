@@ -61,10 +61,10 @@ class PrintJobQueue extends EventEmitter {
           metadata JSONB
         );
 
-        CREATE INDEX idx_job_status ON print_jobs(status);
-        CREATE INDEX idx_job_user ON print_jobs(user_id);
-        CREATE INDEX idx_job_printer ON print_jobs(printer_id);
-        CREATE INDEX idx_job_submitted ON print_jobs(submitted_at);
+        CREATE INDEX IF NOT EXISTS idx_job_status ON print_jobs(status);
+        CREATE INDEX IF NOT EXISTS idx_job_user ON print_jobs(user_id);
+        CREATE INDEX IF NOT EXISTS idx_job_printer ON print_jobs(printer_id);
+        CREATE INDEX IF NOT EXISTS idx_job_submitted ON print_jobs(submitted_at);
       `);
       
       this.logger.info('Print queue database initialized');

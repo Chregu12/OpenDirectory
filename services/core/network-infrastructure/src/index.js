@@ -35,11 +35,17 @@ const FirewallManager = require('./services/firewallManager');
 const VPNManager = require('./services/vpnManager');
 const LoadBalancer = require('./services/loadBalancer');
 const NetworkMonitoring = require('./services/networkMonitoring');
+const NetworkMonitor = require('./services/networkMonitor');
 const SecurityScanner = require('./services/securityScanner');
 const BandwidthManager = require('./services/bandwidthManager');
 const NetworkAnalytics = require('./services/networkAnalytics');
 const PolicyEngine = require('./services/policyEngine');
 const ComplianceManager = require('./services/complianceManager');
+
+// Switches from config/settings.env. Discovery stays available unless it is
+// turned off; servers and background jobs only start when turned on.
+const discoveryEnabled = () => process.env.ENABLE_NETWORK_DISCOVERY !== 'false';
+const DISCOVERY_OFF = 'Network discovery is turned off (ENABLE_NETWORK_DISCOVERY)';
 
 class EnterpriseNetworkInfrastructureService extends EventEmitter {
   constructor() {
@@ -524,6 +530,7 @@ class EnterpriseNetworkInfrastructureService extends EventEmitter {
     const { target, scanType = 'discovery', options = {} } = data;
     
     try {
+      if (!discoveryEnabled()) throw new Error(DISCOVERY_OFF);
       const breaker = this.circuitBreakers.get('networkDiscovery') || 
         new CircuitBreaker(this.networkDiscovery.scan.bind(this.networkDiscovery));
       
@@ -566,6 +573,7 @@ class EnterpriseNetworkInfrastructureService extends EventEmitter {
   
   async handleNetworkDiscovery(ws, data, requestId) {
     try {
+      if (!discoveryEnabled()) throw new Error(DISCOVERY_OFF);
       const { subnet, method = 'ping', deep = false } = data;
       
       const discoveryResult = await this.networkDiscovery.discoverDevices(subnet, {
@@ -1261,6 +1269,16 @@ class EnterpriseNetworkInfrastructureService extends EventEmitter {
   }
   
   startBackgroundServices() {
+    if (process.env.ENABLE_DNS_SERVER === 'true') {
+      this.dnsManager.startDNSServer().catch((error) => logger.error('❌ DNS server failed to start:', error));
+    }
+
+    // One worker is enough: several would ping every device several times.
+    if (process.env.ENABLE_NETWORK_MONITORING === 'true' && process.env.MONITORING_WORKER !== 'false') {
+      this.networkMonitor = new NetworkMonitor();
+      this.networkMonitor.startMonitoring();
+    }
+
     // Start continuous network monitoring
     // .unref()'d for the same reason as the WebSocket timers above — a
     // background poller shouldn't be the thing keeping the process (or an
@@ -1312,6 +1330,8 @@ class EnterpriseNetworkInfrastructureService extends EventEmitter {
     }
     
     // Cleanup services
+    await this.dnsManager.stop();
+    await this.networkMonitor?.stop();
     await this.networkMonitoring.cleanup();
     await this.securityScanner.cleanup();
     await this.networkAnalytics.cleanup();
@@ -1633,7 +1653,10 @@ class EnterpriseNetworkInfrastructureService extends EventEmitter {
 
   // ── Remaining placeholder handlers ─────────────────────────────────────────
 
-  async performNetworkScan(req, res) { res.json({ message: 'Network scan endpoint - implementation needed' }); }
+  async performNetworkScan(req, res) {
+    if (!discoveryEnabled()) return res.status(503).json({ error: DISCOVERY_OFF });
+    res.json({ message: 'Network scan endpoint - implementation needed' });
+  }
   async getDiscoveredDevices(req, res) { res.json({ message: 'Discovered devices endpoint - implementation needed' }); }
   async getNetworkPerformance(req, res) { res.json({ message: 'Network performance endpoint - implementation needed' }); }
   async performNetworkTrace(req, res) { res.json({ message: 'Network trace endpoint - implementation needed' }); }
@@ -1710,15 +1733,19 @@ if (require.main === module) {
     const numCPUs = Math.min(os.cpus().length, config.cluster?.maxWorkers || 4);
     logger.info(`🖥️ Starting ${numCPUs} network service workers`);
 
-    for (let i = 0; i < numCPUs; i++) {
-      cluster.fork();
-    }
+    let monitoringWorker;
+    const forkMonitoringWorker = () => { monitoringWorker = cluster.fork({ MONITORING_WORKER: 'true' }); };
+    const forkWorker = () => cluster.fork({ MONITORING_WORKER: 'false' });
+
+    forkMonitoringWorker();
+    for (let i = 1; i < numCPUs; i++) forkWorker();
 
     cluster.on('exit', (worker, code, signal) => {
       logger.warn(`⚠️ Worker ${worker.process.pid} died (code: ${code}, signal: ${signal})`);
       if (!worker.exitedAfterDisconnect) {
         logger.info('🔄 Restarting worker');
-        cluster.fork();
+        if (worker === monitoringWorker) forkMonitoringWorker();
+        else forkWorker();
       }
     });
 

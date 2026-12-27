@@ -4,6 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const EventEmitter = require('events');
 const ip = require('ip');
 const { Netmask } = require('netmask');
+const { initDb } = require('../db');
 
 class DHCPManager extends EventEmitter {
   constructor() {
@@ -29,7 +30,11 @@ class DHCPManager extends EventEmitter {
 
   async initDatabase() {
     try {
+      // The migration also creates dhcp_leases, so it has to run first.
+      await initDb();
       await this.db.query(`
+        SELECT pg_advisory_xact_lock(hashtextextended('network-managers', 0));
+
         CREATE TABLE IF NOT EXISTS dhcp_scopes (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           name VARCHAR(255) NOT NULL,
@@ -57,6 +62,12 @@ class DHCPManager extends EventEmitter {
           client_identifier VARCHAR(255),
           vendor_class VARCHAR(255)
         );
+
+        ALTER TABLE dhcp_leases
+          ADD COLUMN IF NOT EXISTS scope_id UUID REFERENCES dhcp_scopes(id) ON DELETE CASCADE,
+          ADD COLUMN IF NOT EXISTS state VARCHAR(20) DEFAULT 'active',
+          ADD COLUMN IF NOT EXISTS client_identifier VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS vendor_class VARCHAR(255);
 
         CREATE TABLE IF NOT EXISTS dhcp_reservations (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -93,10 +104,10 @@ class DHCPManager extends EventEmitter {
           releases INTEGER DEFAULT 0
         );
 
-        CREATE INDEX idx_dhcp_leases_mac ON dhcp_leases(mac_address);
-        CREATE INDEX idx_dhcp_leases_ip ON dhcp_leases(ip_address);
-        CREATE INDEX idx_dhcp_leases_state ON dhcp_leases(state);
-        CREATE INDEX idx_dhcp_stats_time ON dhcp_statistics(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_dhcp_leases_mac ON dhcp_leases(mac_address);
+        CREATE INDEX IF NOT EXISTS idx_dhcp_leases_ip ON dhcp_leases(ip_address);
+        CREATE INDEX IF NOT EXISTS idx_dhcp_leases_state ON dhcp_leases(state);
+        CREATE INDEX IF NOT EXISTS idx_dhcp_stats_time ON dhcp_statistics(timestamp);
       `);
       
       this.logger.info('DHCP database initialized');
