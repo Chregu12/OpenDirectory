@@ -69,9 +69,9 @@ class PermissionManager {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE INDEX idx_permissions_printer ON printer_permissions(printer_id);
-        CREATE INDEX idx_permissions_entity ON printer_permissions(entity_type, entity_id);
-        CREATE INDEX idx_dept_printers_dept ON department_printers(department_id);
+        CREATE INDEX IF NOT EXISTS idx_permissions_printer ON printer_permissions(printer_id);
+        CREATE INDEX IF NOT EXISTS idx_permissions_entity ON printer_permissions(entity_type, entity_id);
+        CREATE INDEX IF NOT EXISTS idx_dept_printers_dept ON department_printers(department_id);
       `);
       
       this.logger.info('Permissions database initialized');

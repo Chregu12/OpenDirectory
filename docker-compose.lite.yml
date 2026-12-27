@@ -563,17 +563,16 @@ services:
       context: ./services/core/network-infrastructure
       dockerfile: Dockerfile
     container_name: od-network-infrastructure
+    env_file:
+      - path: ./config/settings.env
+      - path: ./config/settings.local.env
+        required: false
     environment:
       - NODE_ENV=${NODE_ENV:-production}
       - NODE_OPTIONS=--max-old-space-size=128
       - PORT=3007
       - DATABASE_URL=postgres://opendirectory:${DB_PASSWORD}@postgres/network
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
-      - ENABLE_DNS_SERVER=${ENABLE_DNS_SERVER:-true}
-      - ENABLE_DHCP_SERVER=${ENABLE_DHCP_SERVER:-true}
-      - ENABLE_FILE_SHARES=${ENABLE_FILE_SHARES:-true}
-      - ENABLE_NETWORK_DISCOVERY=${ENABLE_NETWORK_DISCOVERY:-true}
-      - ENABLE_NETWORK_MONITORING=false
       - BIND_CONFIG_PATH=/etc/bind
       - DHCP_CONFIG_PATH=/etc/dhcp
       - SAMBA_CONFIG_PATH=/etc/samba
@@ -620,6 +619,10 @@ services:
       context: ./services/core/printer-service
       dockerfile: Dockerfile
     container_name: od-printer-service
+    env_file:
+      - path: ./config/settings.env
+      - path: ./config/settings.local.env
+        required: false
     environment:
       - NODE_ENV=${NODE_ENV:-production}
       - NODE_OPTIONS=--max-old-space-size=128
@@ -628,8 +631,6 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
       - CUPS_HOST=localhost
       - CUPS_PORT=631
-      - ENABLE_DISCOVERY=true
-      - ENABLE_SCANNING=true
     ports:
       - "3006:3006"
       - "631:631"

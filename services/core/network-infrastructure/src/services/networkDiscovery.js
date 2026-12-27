@@ -33,6 +33,8 @@ class NetworkDiscovery extends EventEmitter {
   async initDatabase() {
     try {
       await this.db.query(`
+        SELECT pg_advisory_xact_lock(hashtextextended('network-managers', 0));
+
         CREATE TABLE IF NOT EXISTS network_devices (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           ip_address VARCHAR(45) UNIQUE NOT NULL,
@@ -124,13 +126,13 @@ class NetworkDiscovery extends EventEmitter {
           errors TEXT[]
         );
 
-        CREATE INDEX idx_devices_ip ON network_devices(ip_address);
-        CREATE INDEX idx_devices_mac ON network_devices(mac_address);
-        CREATE INDEX idx_devices_type ON network_devices(device_type);
-        CREATE INDEX idx_devices_status ON network_devices(status);
-        CREATE INDEX idx_topology_source ON network_topology(source_device_id);
-        CREATE INDEX idx_services_device ON device_services(device_id);
-        CREATE INDEX idx_switch_ports_switch ON switch_ports(switch_device_id);
+        CREATE INDEX IF NOT EXISTS idx_devices_ip ON network_devices(ip_address);
+        CREATE INDEX IF NOT EXISTS idx_devices_mac ON network_devices(mac_address);
+        CREATE INDEX IF NOT EXISTS idx_devices_type ON network_devices(device_type);
+        CREATE INDEX IF NOT EXISTS idx_devices_status ON network_devices(status);
+        CREATE INDEX IF NOT EXISTS idx_topology_source ON network_topology(source_device_id);
+        CREATE INDEX IF NOT EXISTS idx_services_device ON device_services(device_id);
+        CREATE INDEX IF NOT EXISTS idx_switch_ports_switch ON switch_ports(switch_device_id);
       `);
       
       this.logger.info('Network discovery database initialized');

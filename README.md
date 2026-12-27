@@ -24,6 +24,10 @@ Company owners can create and manage [their own tenant-bound app accounts](docs/
 
 The [full implementation worklist](docs/implementation-worklist.md) tracks the remaining requested capabilities and their acceptance evidence.
 
+## Global settings
+
+[`config/settings.env`](config/settings.env) holds shared, non-secret switches such as automatic printer discovery, which is off by default. Override values for one machine in `config/settings.local.env`, which git ignores, and recreate the affected service with `docker compose up -d <service>`. Keep passwords and keys in `.env`.
+
 ## Development
 
 Run tests for the component you change; setup and test commands are in the [test strategy](docs/testing/test-strategy.md) and [test results](docs/testing/test-results.md). Contributions are welcome—please open an issue for substantial changes.

@@ -38,6 +38,8 @@ class NetworkMonitor extends EventEmitter {
   async initDatabase() {
     try {
       await this.db.query(`
+        SELECT pg_advisory_xact_lock(hashtextextended('network-managers', 0));
+
         CREATE TABLE IF NOT EXISTS network_monitoring (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           device_id UUID,
@@ -89,11 +91,11 @@ class NetworkMonitor extends EventEmitter {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE INDEX idx_monitoring_device ON network_monitoring(device_id);
-        CREATE INDEX idx_monitoring_time ON network_monitoring(timestamp);
-        CREATE INDEX idx_bandwidth_device ON bandwidth_monitoring(device_id);
-        CREATE INDEX idx_alerts_device ON network_alerts(device_id);
-        CREATE INDEX idx_alerts_status ON network_alerts(status);
+        CREATE INDEX IF NOT EXISTS idx_monitoring_device ON network_monitoring(device_id);
+        CREATE INDEX IF NOT EXISTS idx_monitoring_time ON network_monitoring(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_bandwidth_device ON bandwidth_monitoring(device_id);
+        CREATE INDEX IF NOT EXISTS idx_alerts_device ON network_alerts(device_id);
+        CREATE INDEX IF NOT EXISTS idx_alerts_status ON network_alerts(status);
       `);
       
       this.logger.info('Network monitoring database initialized');
@@ -192,7 +194,8 @@ class NetworkMonitor extends EventEmitter {
         INSERT INTO network_monitoring (
           device_id, device_ip, metric_type, metric_value, status, response_time
         ) VALUES ($1, $2, 'ping', $3, $4, $5)
-      `, [device.id, device.ip_address, responseTime, status, responseTime]);
+      `, [device.id, device.ip_address, responseTime, status,
+        responseTime === null ? null : Math.round(responseTime)]);
       
       // Update device status if changed
       if (device.status !== status) {

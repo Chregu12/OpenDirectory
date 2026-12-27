@@ -95,9 +95,9 @@ class QuotaManager extends EventEmitter {
           acknowledged BOOLEAN DEFAULT false
         );
 
-        CREATE INDEX idx_quota_history_user ON quota_usage_history(user_id, timestamp);
-        CREATE INDEX idx_quota_history_time ON quota_usage_history(timestamp);
-        CREATE INDEX idx_quota_alerts_user ON quota_alerts(user_id, sent_at);
+        CREATE INDEX IF NOT EXISTS idx_quota_history_user ON quota_usage_history(user_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_quota_history_time ON quota_usage_history(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_quota_alerts_user ON quota_alerts(user_id, sent_at);
       `);
       
       this.logger.info('Quota database initialized');

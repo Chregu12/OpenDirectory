@@ -3,6 +3,23 @@ const { Pool } = require('pg');
 const winston = require('winston');
 const { v4: uuidv4 } = require('uuid');
 const EventEmitter = require('events');
+const { Resolver } = require('dns').promises;
+const { initDb } = require('../db');
+
+const { Packet } = dns2;
+const TYPE_NAMES = Object.fromEntries(
+  Object.entries(Packet.TYPE).map(([name, number]) => [number, name])
+);
+const RELOAD_INTERVAL_MS = 30000;
+
+const withoutDot = (name) => name.replace(/\.$/, '').toLowerCase();
+
+// Records are stored either relative to their zone ('www', '@') or as full names.
+function fullName(record, zoneName) {
+  const name = withoutDot(record.name);
+  if (name === '@') return zoneName;
+  return name === zoneName || name.endsWith(`.${zoneName}`) ? name : `${name}.${zoneName}`;
+}
 
 class DNSManager extends EventEmitter {
   constructor() {
@@ -20,15 +37,23 @@ class DNSManager extends EventEmitter {
     
     this.dnsServer = null;
     this.zones = new Map();
-    this.cache = new Map();
+    this.reloadTimer = null;
+    this.dohServer = null;
     this.forwarders = process.env.DNS_FORWARDERS?.split(',') || ['8.8.8.8', '8.8.4.4'];
+    // Own resolver: dns.setServers() would redirect every lookup in this process.
+    this.resolver = new Resolver({ timeout: 2000, tries: 2 });
+    this.resolver.setServers(this.forwarders);
     
-    this.initDatabase();
+    this.ready = this.initDatabase();
   }
 
   async initDatabase() {
     try {
+      // The migration also creates dns_records, so it has to run first.
+      await initDb();
       await this.db.query(`
+        SELECT pg_advisory_xact_lock(hashtextextended('network-managers', 0));
+
         CREATE TABLE IF NOT EXISTS dns_zones (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           name VARCHAR(255) UNIQUE NOT NULL,
@@ -61,6 +86,15 @@ class DNSManager extends EventEmitter {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        ALTER TABLE dns_records
+          ADD COLUMN IF NOT EXISTS zone_id UUID REFERENCES dns_zones(id) ON DELETE CASCADE,
+          ADD COLUMN IF NOT EXISTS zone VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS priority INTEGER,
+          ADD COLUMN IF NOT EXISTS weight INTEGER,
+          ADD COLUMN IF NOT EXISTS port INTEGER,
+          ADD COLUMN IF NOT EXISTS flags INTEGER,
+          ADD COLUMN IF NOT EXISTS tag VARCHAR(255);
+
         CREATE TABLE IF NOT EXISTS dns_query_log (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           query_name VARCHAR(255),
@@ -71,9 +105,9 @@ class DNSManager extends EventEmitter {
           timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE INDEX idx_dns_records_zone ON dns_records(zone_id);
-        CREATE INDEX idx_dns_records_name ON dns_records(name);
-        CREATE INDEX idx_dns_query_log_time ON dns_query_log(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_dns_records_zone ON dns_records(zone_id);
+        CREATE INDEX IF NOT EXISTS idx_dns_records_name ON dns_records(name);
+        CREATE INDEX IF NOT EXISTS idx_dns_query_log_time ON dns_query_log(timestamp);
       `);
       
       this.logger.info('DNS database initialized');
@@ -84,117 +118,119 @@ class DNSManager extends EventEmitter {
   }
 
   async startDNSServer() {
-    try {
-      const { Packet } = dns2;
-      
-      this.dnsServer = dns2.createServer({
-        udp: true,
-        tcp: true,
-        handle: async (request, send, rinfo) => {
-          const response = Packet.createResponseFromRequest(request);
-          const [question] = request.questions;
-          const { name, type } = question;
-          
-          this.logger.info(`DNS query: ${name} (${type}) from ${rinfo.address}`);
-          
-          // Log query
-          this.logQuery(name, type, rinfo.address);
-          
-          try {
-            // Check our zones first
-            const answer = await this.resolveLocal(name, type);
-            
-            if (answer) {
-              response.answers.push(answer);
-            } else {
-              // Forward to upstream DNS
-              const upstreamAnswer = await this.forwardQuery(name, type);
-              if (upstreamAnswer) {
-                response.answers.push(...upstreamAnswer);
-              }
-            }
-            
-            send(response);
-          } catch (error) {
-            this.logger.error('DNS resolution error:', error);
-            response.header.rcode = Packet.RCODE.SERVFAIL;
-            send(response);
-          }
-        }
-      });
-      
-      this.dnsServer.listen({
-        udp: {
-          port: process.env.DNS_PORT || 53,
-          address: '0.0.0.0'
-        },
-        tcp: {
-          port: process.env.DNS_PORT || 53,
-          address: '0.0.0.0'
-        }
-      });
-      
-      this.logger.info('DNS server started on port 53');
-      
-      // Also start DNS-over-HTTPS (DoH) server
-      this.startDoHServer();
-      
-    } catch (error) {
-      this.logger.error('Failed to start DNS server:', error);
-      throw error;
-    }
+    await this.ready; // loads the zones
+
+    const port = Number(process.env.DNS_PORT || 53);
+    this.dnsServer = dns2.createServer({
+      udp: true,
+      tcp: true,
+      handle: async (request, send, client) => {
+        send(await this.respond(request, client?.address || client?.remoteAddress));
+      }
+    });
+    this.dnsServer.on('error', (error) => this.logger.error('DNS server error:', error));
+    this.dnsServer.on('requestError', (error) => this.logger.warn(`Invalid DNS request: ${error.message}`));
+
+    // Records can change through the API of another worker, so reload regularly.
+    this.reloadTimer = setInterval(() => this.loadZones(), RELOAD_INTERVAL_MS);
+    this.reloadTimer.unref();
+
+    this.dnsServer.listening.then(() => this.logger.info(`DNS server listening on port ${port}`));
+    this.dnsServer.listen({
+      udp: { port, address: '0.0.0.0' },
+      tcp: { port, address: '0.0.0.0' }
+    });
+
+    this.startDoHServer();
   }
 
-  async startDoHServer() {
+  startDoHServer() {
     // DNS-over-HTTPS implementation for modern clients
     const express = require('express');
     const dohApp = express();
-    
+
     dohApp.use(express.raw({ type: 'application/dns-message' }));
-    
+
     dohApp.post('/dns-query', async (req, res) => {
+      let request;
       try {
-        const { Packet } = dns2;
-        const request = Packet.createFromBuffer(req.body);
-        const response = Packet.createResponseFromRequest(request);
-        
-        const [question] = request.questions;
-        const answer = await this.resolveLocal(question.name, question.type);
-        
-        if (answer) {
-          response.answers.push(answer);
-        }
-        
-        res.set('Content-Type', 'application/dns-message');
-        res.send(response.toBuffer());
+        request = Packet.parse(req.body);
       } catch (error) {
-        res.status(400).send('Bad Request');
+        return res.status(400).send('Bad Request');
       }
+      const response = await this.respond(request, req.ip);
+      res.set('Content-Type', 'application/dns-message');
+      res.send(response.toBuffer());
     });
-    
+
     const dohPort = process.env.DOH_PORT || 8053;
-    dohApp.listen(dohPort, () => {
+    this.dohServer = dohApp.listen(dohPort, () => {
       this.logger.info(`DNS-over-HTTPS server started on port ${dohPort}`);
     });
+    this.dohServer.on('error', (error) => this.logger.error('DNS-over-HTTPS server error:', error));
+  }
+
+  // Build the reply to a DNS request: own zones first, then the forwarders.
+  async respond(request, clientIp) {
+    const response = Packet.createResponseFromRequest(request);
+    response.header.ra = 1;
+    const [question] = request.questions;
+    if (!question) {
+      response.header.rcode = Packet.RCODE.FORMERR;
+      return response;
+    }
+
+    const { name } = question;
+    const type = TYPE_NAMES[question.type];
+    this.logQuery(name, type || String(question.type), clientIp);
+
+    try {
+      const local = this.lookupLocal(name, type);
+      if (local) {
+        response.header.aa = 1;
+        response.answers.push(...local.answers.map((answer) => this.toWire(answer)));
+        if (!local.exists) response.header.rcode = Packet.RCODE.NXDOMAIN;
+      } else {
+        const answers = await this.forwardQuery(name, type);
+        response.answers.push(...answers.map((answer) => this.toWire(answer)));
+      }
+    } catch (error) {
+      response.answers = [];
+      if (error.code === 'ENOTFOUND') {
+        response.header.rcode = Packet.RCODE.NXDOMAIN;
+      } else if (error.code === 'ENOTIMP') {
+        response.header.rcode = Packet.RCODE.NOTIMP;
+      } else if (error.code !== 'ENODATA') {
+        this.logger.warn(`DNS query for ${name} failed: ${error.message}`);
+        response.header.rcode = Packet.RCODE.SERVFAIL;
+      }
+    }
+    return response;
+  }
+
+  toWire(answer) {
+    return { ...answer, type: Packet.TYPE[answer.type], class: Packet.CLASS.IN };
   }
 
   async loadZones() {
     try {
-      const result = await this.db.query('SELECT * FROM dns_zones');
-      
-      for (const zone of result.rows) {
-        const records = await this.db.query(
-          'SELECT * FROM dns_records WHERE zone_id = $1',
-          [zone.id]
-        );
-        
-        this.zones.set(zone.name, {
-          ...zone,
-          records: records.rows
-        });
+      const { rows: zones } = await this.db.query('SELECT * FROM dns_zones');
+      const { rows: records } = await this.db.query(`
+        SELECT r.*, COALESCE(z.name, r.zone) AS zone_name
+        FROM dns_records r
+        LEFT JOIN dns_zones z ON z.id = r.zone_id
+      `);
+
+      const loaded = new Map(zones.map((zone) => [withoutDot(zone.name), { ...zone, records: [] }]));
+      for (const record of records) {
+        if (!record.zone_name) continue;
+        const name = withoutDot(record.zone_name);
+        if (!loaded.has(name)) loaded.set(name, { name, records: [] });
+        loaded.get(name).records.push(record);
       }
-      
-      this.logger.info(`Loaded ${this.zones.size} DNS zones`);
+
+      if (loaded.size !== this.zones.size) this.logger.info(`Loaded ${loaded.size} DNS zones`);
+      this.zones = loaded;
     } catch (error) {
       this.logger.error('Load zones error:', error);
     }
@@ -266,8 +302,8 @@ class DNSManager extends EventEmitter {
       }
       
       const result = await this.db.query(`
-        INSERT INTO dns_records (zone_id, name, type, value, ttl, priority, weight, port)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO dns_records (zone_id, zone, name, type, value, ttl, priority, weight, port)
+        VALUES ($1, (SELECT name FROM dns_zones WHERE id = $1), $2, $3, $4, $5, $6, $7, $8)
         RETURNING *
       `, [
         zoneId,
@@ -375,66 +411,33 @@ class DNSManager extends EventEmitter {
     );
   }
 
-  async resolveLocal(name, type) {
-    // Remove trailing dot if present
-    name = name.replace(/\.$/, '');
-    
-    // Check cache first
-    const cacheKey = `${name}:${type}`;
-    if (this.cache.has(cacheKey)) {
-      const cached = this.cache.get(cacheKey);
-      if (cached.expires > Date.now()) {
-        return cached.answer;
-      }
-      this.cache.delete(cacheKey);
+  // Returns null when the name is in none of our zones. Otherwise `exists` tells
+  // whether the name has any record, and `answers` holds the matching ones.
+  lookupLocal(name, type, depth = 0) {
+    const wanted = withoutDot(name);
+    const zoneName = [...this.zones.keys()]
+      .filter((zone) => wanted === zone || wanted.endsWith(`.${zone}`))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!zoneName) return null;
+
+    const records = this.zones.get(zoneName).records.filter((r) => fullName(r, zoneName) === wanted);
+    const matching = records.filter((r) => r.type === type);
+    if (matching.length > 0) {
+      return { exists: true, answers: matching.map((r) => this.formatAnswer(wanted, type, r)) };
     }
-    
-    // Find matching zone
-    let matchedZone = null;
-    let longestMatch = 0;
-    
-    for (const [zoneName, zone] of this.zones) {
-      if (name.endsWith(zoneName) && zoneName.length > longestMatch) {
-        matchedZone = zone;
-        longestMatch = zoneName.length;
-      }
+
+    const cname = records.find((r) => r.type === 'CNAME');
+    if (cname) {
+      const target = depth < 8 ? this.lookupLocal(cname.value, type, depth + 1) : null;
+      return {
+        exists: true,
+        answers: [this.formatAnswer(wanted, 'CNAME', cname), ...(target?.answers || [])]
+      };
     }
-    
-    if (!matchedZone) {
-      return null;
-    }
-    
-    // Find matching records
-    const records = matchedZone.records.filter(r => {
-      const recordName = r.name === '@' ? matchedZone.name : 
-                        `${r.name}.${matchedZone.name}`;
-      return recordName === name && r.type === type;
-    });
-    
-    if (records.length === 0) {
-      // Check for CNAME
-      const cname = matchedZone.records.find(r => {
-        const recordName = r.name === '@' ? matchedZone.name : 
-                          `${r.name}.${matchedZone.name}`;
-        return recordName === name && r.type === 'CNAME';
-      });
-      
-      if (cname) {
-        return this.resolveLocal(cname.value, type);
-      }
-      
-      return null;
-    }
-    
-    const answer = this.formatAnswer(name, type, records[0]);
-    
-    // Cache the answer
-    this.cache.set(cacheKey, {
-      answer,
-      expires: Date.now() + (records[0].ttl * 1000)
-    });
-    
-    return answer;
+
+    const isParent = this.zones.get(zoneName).records
+      .some((r) => fullName(r, zoneName).endsWith(`.${wanted}`));
+    return { exists: records.length > 0 || isParent || wanted === zoneName, answers: [] };
   }
 
   formatAnswer(name, type, record) {
@@ -454,10 +457,27 @@ class DNSManager extends EventEmitter {
       
       case 'CNAME':
       case 'PTR':
-      case 'NS':
         answer.domain = record.value;
         break;
-      
+
+      case 'NS':
+        answer.ns = record.value;
+        break;
+
+      case 'SOA': {
+        const [primary, admin, serial, refresh, retry, expiration, minimum] = record.value.split(/\s+/);
+        Object.assign(answer, {
+          primary,
+          admin: admin.replace('@', '.'),
+          serial: Number(serial),
+          refresh: Number(refresh),
+          retry: Number(retry),
+          expiration: Number(expiration),
+          minimum: Number(minimum)
+        });
+        break;
+      }
+
       case 'MX':
         answer.exchange = record.value;
         answer.priority = record.priority || 10;
@@ -482,77 +502,30 @@ class DNSManager extends EventEmitter {
     return answer;
   }
 
+  // Rejects with the resolver's error code (ENOTFOUND, ENODATA, ETIMEOUT, ...).
   async forwardQuery(name, type) {
-    // Forward to upstream DNS servers
-    const dns = require('dns').promises;
-    dns.setServers(this.forwarders);
-    
-    try {
-      let result;
-      
-      switch (type) {
-        case 'A':
-          result = await dns.resolve4(name);
-          return result.map(address => ({
-            name,
-            type: 'A',
-            class: 'IN',
-            ttl: 300,
-            address,
-            isAnswer: true
-          }));
-        
-        case 'AAAA':
-          result = await dns.resolve6(name);
-          return result.map(address => ({
-            name,
-            type: 'AAAA',
-            class: 'IN',
-            ttl: 300,
-            address,
-            isAnswer: true
-          }));
-        
-        case 'CNAME':
-          result = await dns.resolveCname(name);
-          return result.map(domain => ({
-            name,
-            type: 'CNAME',
-            class: 'IN',
-            ttl: 300,
-            domain,
-            isAnswer: true
-          }));
-        
-        case 'MX':
-          result = await dns.resolveMx(name);
-          return result.map(mx => ({
-            name,
-            type: 'MX',
-            class: 'IN',
-            ttl: 300,
-            exchange: mx.exchange,
-            priority: mx.priority,
-            isAnswer: true
-          }));
-        
-        case 'TXT':
-          result = await dns.resolveTxt(name);
-          return result.map(data => ({
-            name,
-            type: 'TXT',
-            class: 'IN',
-            ttl: 300,
-            data: data.join(''),
-            isAnswer: true
-          }));
-        
-        default:
-          return null;
-      }
-    } catch (error) {
-      this.logger.warn(`Failed to forward query for ${name}: ${error.message}`);
-      return null;
+    const answer = (fields) => ({ name, type, ttl: 300, ...fields });
+
+    switch (type) {
+      case 'A':
+        return (await this.resolver.resolve4(name, { ttl: true })).map(({ address, ttl }) => answer({ address, ttl }));
+      case 'AAAA':
+        return (await this.resolver.resolve6(name, { ttl: true })).map(({ address, ttl }) => answer({ address, ttl }));
+      case 'CNAME':
+        return (await this.resolver.resolveCname(name)).map((domain) => answer({ domain }));
+      case 'PTR':
+        return (await this.resolver.resolvePtr(name)).map((domain) => answer({ domain }));
+      case 'NS':
+        return (await this.resolver.resolveNs(name)).map((ns) => answer({ ns }));
+      case 'MX':
+        return (await this.resolver.resolveMx(name)).map(({ exchange, priority }) => answer({ exchange, priority }));
+      case 'TXT':
+        return (await this.resolver.resolveTxt(name)).map((data) => answer({ data }));
+      case 'SRV':
+        return (await this.resolver.resolveSrv(name)).map(({ name: target, port, priority, weight }) =>
+          answer({ target, port, priority, weight }));
+      default:
+        throw Object.assign(new Error(`Forwarding ${type || 'this'} queries is not supported`), { code: 'ENOTIMP' });
     }
   }
 
@@ -569,14 +542,11 @@ class DNSManager extends EventEmitter {
   }
 
   async query(hostname, type = 'A') {
-    const answer = await this.resolveLocal(hostname, type);
-    
-    if (answer) {
-      return answer;
-    }
-    
-    const upstreamAnswer = await this.forwardQuery(hostname, type);
-    return upstreamAnswer ? upstreamAnswer[0] : null;
+    const local = this.lookupLocal(hostname, type);
+    if (local) return local.answers[0] || null;
+
+    const answers = await this.forwardQuery(hostname, type).catch(() => []);
+    return answers[0] || null;
   }
 
   async listZones() {
@@ -670,12 +640,15 @@ class DNSManager extends EventEmitter {
   }
 
   async getHealthStatus() {
-    return { status: this.isHealthy() ? 'healthy' : 'degraded', zones: this.zones.size, cacheSize: this.cache.size };
+    return { status: this.isHealthy() ? 'healthy' : 'degraded', zones: this.zones.size, serving: Boolean(this.dnsServer) };
   }
 
   async stop() {
+    clearInterval(this.reloadTimer);
+    this.dohServer?.close();
     if (this.dnsServer) {
       this.dnsServer.close();
+      this.dnsServer = null;
       this.logger.info('DNS server stopped');
     }
   }

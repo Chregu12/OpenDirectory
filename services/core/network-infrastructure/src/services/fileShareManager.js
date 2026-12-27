@@ -32,6 +32,8 @@ class FileShareManager extends EventEmitter {
   async initDatabase() {
     try {
       await this.db.query(`
+        SELECT pg_advisory_xact_lock(hashtextextended('network-managers', 0));
+
         CREATE TABLE IF NOT EXISTS network_shares (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           name VARCHAR(255) UNIQUE NOT NULL,
@@ -112,10 +114,10 @@ class FileShareManager extends EventEmitter {
           UNIQUE(namespace_id, name)
         );
 
-        CREATE INDEX idx_share_perms_share ON share_permissions(share_id);
-        CREATE INDEX idx_share_usage_time ON share_usage(timestamp);
-        CREATE INDEX idx_audit_log_time ON share_audit_log(timestamp);
-        CREATE INDEX idx_audit_log_user ON share_audit_log(username);
+        CREATE INDEX IF NOT EXISTS idx_share_perms_share ON share_permissions(share_id);
+        CREATE INDEX IF NOT EXISTS idx_share_usage_time ON share_usage(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_audit_log_time ON share_audit_log(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_audit_log_user ON share_audit_log(username);
       `);
       
       this.logger.info('File share database initialized');
